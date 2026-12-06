@@ -4,7 +4,7 @@
 
 ## 기능
 
-기능은 여섯 묶음입니다. 묶음 스위치를 끄면 그 안의 기능이 모두 꺼지고, 묶음 안의 기능은 따로도 끌 수 있습니다.
+기능은 일곱 묶음입니다. 묶음 스위치를 끄면 그 안의 기능이 모두 꺼지고, 묶음 안의 기능은 따로도 끌 수 있습니다.
 
 | 묶음 | 기능 | 단축키 | 켜기/끄기 설정 |
 |---|---|---|---|
@@ -15,6 +15,7 @@
 | | **스키마 · 테이블 정의서** — 스키마 가져오기, 테이블 정의서(Excel) | 명령 `DevBoost · DB 콘솔: 스키마 가져오기 · 테이블 정의서` | `devBoost.dbConsole.schema.enabled` |
 | **API 콘솔** | API 요청을 모음으로 저장해 두고 보내 보기 (환경 변수 · 기록 · cURL · Postman 모음 가져오기). Controller 메서드에서 바로 열기, 브라우저 캡처로 실제 호출과 로그인 상태 이어받기 | `Ctrl+Alt+A` / Controller 위 `API 콘솔` | `devBoost.apiConsole.enabled` |
 | **Source Atlas** | 열린 Vue 파일의 컴포넌트·API·서버 흐름 화면 | Vue 파일 우클릭 → `Atlas 화면 열기` | `devBoost.sourceAtlas.enabled` |
+| **Git 동기화** | 받기(pull) 전에 원격과 비교 — 들어올 변경 · 나갈 변경 · 충돌 예상, 파일별 비교, 확인 뒤 업데이트. 다른 브랜치와도 비교 | `Ctrl+Alt+G` 확인 · `Ctrl+Alt+D` 지금 파일 비교 / 소스 제어 `DevBoost 동기화` / 우클릭 `DevBoost Git` | `devBoost.gitSync.enabled` |
 | **코드 도구** | **import 따라가기** — `@/…` 별칭으로 가져온 이름을 누르면 import 줄이 아니라 실제 선언으로, 올리면 선언 내용 | `Ctrl+클릭` / `Ctrl+Alt+F12` | `devBoost.codeTools.enabled` (묶음) · `devBoost.codeTools.importJump.enabled` |
 | | **케이스 변환** — camel·snake·kebab 변환, SQL → Java 필드, Java → TypeScript·MyBatis SQL | 명령 팔레트 `DevBoost · 코드 도구:` / 선택 영역 우클릭 | `devBoost.codeTools.caseConverter.enabled` |
 | **Code Playground** | **JavaScript 작업대** — 예제 데이터와 함께 JS · TS 를 바로 실행, 실무 예제 500여 개, 칸을 골라 배열 가공 코드 만들기 | `Ctrl+Alt+J` / 코드를 고르고 우클릭 | `devBoost.playground.enabled` (묶음) · `devBoost.playground.jsBench.enabled` |
@@ -290,6 +291,23 @@ Controller(Java) 파일의 `@GetMapping` · `@PostMapping` 같은 매핑 메서�
 저장한 모음 · 환경 · 기록은 이 컴퓨터의 VS Code 저장 폴더에만 두고, 프로젝트 폴더에는 아무것도 만들지 않습니다. 환경 변수의 값(토큰 등)도 그 파일에 글 그대로 저장됩니다.
 
 - 응답 대기 시간 `devBoost.apiConsole.timeoutSeconds`, 사설 인증서 서버 `devBoost.apiConsole.insecureTls`, 큰 응답 `devBoost.apiConsole.maxResponseMb`, Controller 위 표시 `devBoost.apiConsole.codeLens`, 캡처용 브라우저 `devBoost.apiConsole.capture.browserPath`
+
+### Git 동기화
+
+받기(pull) 전에 무엇이 들어오는지 먼저 봅니다. 소스 제어 사이드바(`Ctrl+Shift+G`)의 `DevBoost 동기화` 에 있습니다.
+
+- **확인** — `↻`(또는 `Ctrl+Alt+G`)를 누르면 비교 대상의 원격만 fetch 합니다. 내 브랜치와 작업 파일은 그대로라 서버가 돌고 있어도 됩니다. 자동으로 다시 받지 않습니다 (누를 때만)
+- **세 묶음**
+  - `← 들어올 변경` — 원격에만 있는 커밋과 그 파일
+  - `→ 나갈 변경` — 내 커밋(push 전)과 커밋 안 한 수정
+  - `⚠ 충돌 예상` — 양쪽이 같은 파일을 고친 것. git 이 실제로 병합해 보고(작업 폴더는 건드리지 않음) `충돌` · `양쪽 수정 · 자동 병합 예상` 으로 나누고, 커밋 안 한 수정과 겹치면 `커밋 안 한 수정과 겹침`, 들어올 새 파일과 이름이 같은 내 새 파일이 있으면 `업데이트 막힘`
+- **비교** — 파일을 누르면 내 파일 ↔ 비교 대상을 비교 편집기로 엽니다. 원격 쪽도 그 파일을 여는 인코딩(euc-kr 등)으로 보여 줍니다. `커밋 n개` 를 펼치면 커밋마다 바뀐 파일을 볼 수 있습니다
+- **업데이트** — `⬇` 를 누르면 확인한 커밋까지만 받습니다 (다시 fetch 하지 않음). 받기 전에 커밋 수 · 충돌 예상 · rebase 시험 결과를 보여 주고 방식을 고릅니다. 확인한 뒤 브랜치를 바꿨거나 커밋했으면 받지 않고 다시 계산합니다
+  - 같은 브랜치의 원격: rebase (내 커밋을 받은 커밋 위로 — 이력이 한 줄). 다른 브랜치를 가져올 때: merge (이미 push 한 내 커밋을 바꾸지 않음). 내 커밋이 이미 다른 원격 브랜치에 올라가 있으면 merge 가 기본. `devBoost.gitSync.sameBranchUpdate` · `otherBranchUpdate` 로 바꿈
+  - 커밋 안 한 수정은 잠시 치웠다가 다시 올립니다. 충돌로 멈추면 소스 제어에서 정리하거나 `취소(원래대로)`
+- **다른 브랜치와 비교** — 제목줄의 브랜치 단추로 `origin/develop` 같은 원격 브랜치나 로컬 브랜치를 고릅니다 (저장소마다 기억, 맨 위 `같은 브랜치의 원격` 이 기본)
+- **우클릭 `DevBoost Git`** — 탐색기 파일 · 편집기 · 편집기 탭 · 소스 제어 변경 목록에서 `원격과 비교`, 탐색기 폴더에서 `원격과 동기화 확인`(그 폴더 아래만). `Ctrl+Alt+D` 는 지금 파일을 원격과 비교
+- 상태바 `↓들어올 커밋 ↑나갈 커밋 ⚠충돌 예상` 은 확인한 때의 값입니다 (`devBoost.gitSync.statusBar`)
 
 ## 설치
 
