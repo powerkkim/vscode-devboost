@@ -1,9 +1,9 @@
 {
   "name": "devboost",
   "displayName": "DevBoost",
-  "description": "개발 편의 기능 모음 — 통합 검색(Search Everywhere), MyBatis SQL 실행, DB 스키마·테이블 정의서, JavaScript · 정규식 작업대 등. 기능별로 켜고 끌 수 있음",
+  "description": "개발 편의 기능 모음 — 통합 검색(Search Everywhere), MyBatis SQL 실행, DB 스키마·테이블 정의서, JavaScript · 정규식 작업대, Git 동기화(받기 전에 원격과 비교) 등. 기능별로 켜고 끌 수 있음",
   "icon": "resources/icons/devboost.png",
-  "version": "0.36.0",
+  "version": "0.37.0",
   "publisher": "powerkkim",
   "license": "MIT",
   "repository": {
@@ -360,6 +360,53 @@
         "command": "devBoost.regexBench.open",
         "title": "정규식 작업대 열기 (고른 글이 있으면 시험 글로)",
         "category": "DevBoost · Code Playground"
+      },
+      {
+        "command": "devBoost.gitSync.check",
+        "title": "원격 확인 (fetch 만, 받기 전 비교)",
+        "category": "DevBoost · Git 동기화",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "devBoost.gitSync.update",
+        "title": "업데이트 — 확인한 원격 받기",
+        "category": "DevBoost · Git 동기화",
+        "icon": "$(cloud-download)"
+      },
+      {
+        "command": "devBoost.gitSync.chooseTarget",
+        "title": "비교 대상 고르기 (다른 브랜치)",
+        "category": "DevBoost · Git 동기화",
+        "icon": "$(git-branch)"
+      },
+      {
+        "command": "devBoost.gitSync.compareFile",
+        "title": "원격과 비교",
+        "category": "DevBoost · Git 동기화",
+        "icon": "$(git-compare)"
+      },
+      {
+        "command": "devBoost.gitSync.checkFolder",
+        "title": "원격과 동기화 확인 (이 폴더)",
+        "category": "DevBoost · Git 동기화"
+      },
+      {
+        "command": "devBoost.gitSync.clearFilter",
+        "title": "폴더 거르기 풀기",
+        "category": "DevBoost · Git 동기화",
+        "icon": "$(clear-all)"
+      },
+      {
+        "command": "devBoost.gitSync.abort",
+        "title": "진행 중인 rebase · merge 취소",
+        "category": "DevBoost · Git 동기화",
+        "icon": "$(discard)"
+      },
+      {
+        "command": "devBoost.gitSync.openFile",
+        "title": "파일 열기",
+        "category": "DevBoost · Git 동기화",
+        "icon": "$(go-to-file)"
       }
     ],
     "viewsContainers": {
@@ -398,6 +445,13 @@
           "id": "devBoost.dbConsole.results",
           "name": "DB 결과",
           "when": "config.devBoost.dbConsole.enabled"
+        }
+      ],
+      "scm": [
+        {
+          "id": "devBoost.gitSync.view",
+          "name": "DevBoost 동기화",
+          "when": "config.devBoost.gitSync.enabled"
         }
       ]
     },
@@ -654,6 +708,38 @@
         {
           "command": "devBoost.sqlLog.useDebugConsole",
           "when": "config.devBoost.dbConsole.enabled && config.devBoost.dbConsole.sqlLog.enabled"
+        },
+        {
+          "command": "devBoost.gitSync.check",
+          "when": "config.devBoost.gitSync.enabled"
+        },
+        {
+          "command": "devBoost.gitSync.update",
+          "when": "config.devBoost.gitSync.enabled"
+        },
+        {
+          "command": "devBoost.gitSync.chooseTarget",
+          "when": "config.devBoost.gitSync.enabled"
+        },
+        {
+          "command": "devBoost.gitSync.compareFile",
+          "when": "config.devBoost.gitSync.enabled && resourceScheme == file"
+        },
+        {
+          "command": "devBoost.gitSync.checkFolder",
+          "when": "false"
+        },
+        {
+          "command": "devBoost.gitSync.clearFilter",
+          "when": "config.devBoost.gitSync.enabled && devBoost.gitSync.filtered"
+        },
+        {
+          "command": "devBoost.gitSync.abort",
+          "when": "config.devBoost.gitSync.enabled"
+        },
+        {
+          "command": "devBoost.gitSync.openFile",
+          "when": "false"
         }
       ],
       "editor/context": [
@@ -691,6 +777,11 @@
           "command": "devBoost.regexBench.open",
           "when": "config.devBoost.playground.enabled && config.devBoost.playground.regexBench.enabled && editorHasSelection",
           "group": "devboost@4"
+        },
+        {
+          "submenu": "devBoost.gitSync.menu",
+          "when": "config.devBoost.gitSync.enabled && gitOpenRepositoryCount != 0 && resourceScheme == file",
+          "group": "devboost@9"
         }
       ],
       "view/title": [
@@ -703,6 +794,26 @@
           "command": "devBoost.dbConsole.refreshSchema",
           "when": "view == devBoost.dbConsole.connections",
           "group": "navigation@2"
+        },
+        {
+          "command": "devBoost.gitSync.clearFilter",
+          "when": "view == devBoost.gitSync.view && devBoost.gitSync.filtered",
+          "group": "navigation@0"
+        },
+        {
+          "command": "devBoost.gitSync.check",
+          "when": "view == devBoost.gitSync.view",
+          "group": "navigation@1"
+        },
+        {
+          "command": "devBoost.gitSync.update",
+          "when": "view == devBoost.gitSync.view",
+          "group": "navigation@2"
+        },
+        {
+          "command": "devBoost.gitSync.chooseTarget",
+          "when": "view == devBoost.gitSync.view",
+          "group": "navigation@3"
         }
       ],
       "view/item/context": [
@@ -830,6 +941,31 @@
           "command": "devBoost.dbConsole.tableInfo",
           "when": "view == devBoost.dbConsole.connections && viewItem == dbTable",
           "group": "2_info@1"
+        },
+        {
+          "command": "devBoost.gitSync.openFile",
+          "when": "view == devBoost.gitSync.view && viewItem == file",
+          "group": "inline"
+        },
+        {
+          "command": "devBoost.gitSync.openFile",
+          "when": "view == devBoost.gitSync.view && viewItem == file",
+          "group": "navigation@1"
+        },
+        {
+          "command": "devBoost.gitSync.abort",
+          "when": "view == devBoost.gitSync.view && viewItem == state",
+          "group": "inline"
+        },
+        {
+          "command": "devBoost.gitSync.update",
+          "when": "view == devBoost.gitSync.view && viewItem == repo",
+          "group": "inline@1"
+        },
+        {
+          "command": "devBoost.gitSync.chooseTarget",
+          "when": "view == devBoost.gitSync.view && viewItem == repo",
+          "group": "inline@2"
         }
       ],
       "webview/context": [
@@ -869,6 +1005,39 @@
           "command": "devBoost.sqlLog.readSelection",
           "when": "config.devBoost.dbConsole.enabled && config.devBoost.dbConsole.sqlLog.enabled",
           "group": "devboost@1"
+        }
+      ],
+      "explorer/context": [
+        {
+          "submenu": "devBoost.gitSync.menu",
+          "when": "config.devBoost.gitSync.enabled && gitOpenRepositoryCount != 0",
+          "group": "7_devboost@1"
+        }
+      ],
+      "editor/title/context": [
+        {
+          "submenu": "devBoost.gitSync.menu",
+          "when": "config.devBoost.gitSync.enabled && gitOpenRepositoryCount != 0 && resourceScheme == file",
+          "group": "devboost@1"
+        }
+      ],
+      "scm/resourceState/context": [
+        {
+          "submenu": "devBoost.gitSync.menu",
+          "when": "config.devBoost.gitSync.enabled && gitOpenRepositoryCount != 0",
+          "group": "devboost@1"
+        }
+      ],
+      "devBoost.gitSync.menu": [
+        {
+          "command": "devBoost.gitSync.compareFile",
+          "when": "!explorerResourceIsFolder",
+          "group": "1_compare@1"
+        },
+        {
+          "command": "devBoost.gitSync.checkFolder",
+          "when": "explorerResourceIsFolder",
+          "group": "1_compare@2"
         }
       ]
     },
@@ -962,6 +1131,16 @@
         "key": "ctrl+alt+shift+l",
         "mac": "cmd+alt+shift+l",
         "when": "config.devBoost.dbConsole.enabled && config.devBoost.dbConsole.sqlLog.enabled"
+      },
+      {
+        "command": "devBoost.gitSync.check",
+        "key": "ctrl+alt+g",
+        "when": "config.devBoost.gitSync.enabled"
+      },
+      {
+        "command": "devBoost.gitSync.compareFile",
+        "key": "ctrl+alt+d",
+        "when": "config.devBoost.gitSync.enabled && editorIsOpen"
       }
     ],
     "configuration": [
@@ -1003,6 +1182,12 @@
             "default": true,
             "order": 5,
             "markdownDescription": "**Code Playground** — 코드를 바로 돌려 보는 화면 묶음. JavaScript 작업대(`Ctrl+Alt+J`): 예제 데이터와 함께 JS · TS 를 실행, 실무 예제에서 고르기, 칸을 골라 배열 가공 코드 만들기. 정규식 작업대(`Ctrl+Alt+R`): 자주 쓰는 정규식 · 질문 · 예시로 정규식을 만들고 시험 글에 맞춰 보기, JavaScript · Java 코드로 복사. 끄면 이 묶음이 모두 꺼지고, 하나씩 끄려면 아래 `Code Playground` 구획의 스위치를 씀"
+          },
+          "devBoost.gitSync.enabled": {
+            "type": "boolean",
+            "default": true,
+            "order": 6,
+            "markdownDescription": "**Git 동기화** — 받기(pull) 전에 원격과 비교. 소스 제어 사이드바의 `DevBoost 동기화` 에서 `↻ 확인`(fetch 만, 작업 파일은 그대로) → 들어올 변경 · 나갈 변경 · 충돌 예상, 파일을 누르면 내 파일 ↔ 원격 비교, `⬇ 업데이트`로 받기. 다른 브랜치와도 비교. 단축키 `Ctrl+Alt+G`(확인) · `Ctrl+Alt+D`(지금 파일을 원격과 비교), 탐색기 · 편집기 · 탭 · 소스 제어 우클릭 `DevBoost Git`"
           }
         }
       },
@@ -1577,6 +1762,45 @@
         }
       },
       {
+        "title": "Git 동기화",
+        "properties": {
+          "devBoost.gitSync.sameBranchUpdate": {
+            "type": "string",
+            "enum": [
+              "rebase",
+              "merge"
+            ],
+            "enumDescriptions": [
+              "내 커밋을 받은 커밋 위로 옮김 — 이력이 한 줄 (push 전 커밋만 옮겨지므로 안전)",
+              "merge 커밋으로 합침"
+            ],
+            "default": "rebase",
+            "order": 0,
+            "markdownDescription": "같은 브랜치의 원격(예: `origin/develop`)에서 받을 때 기본 방식. 업데이트 확인 창에서 다른 방식도 고를 수 있음"
+          },
+          "devBoost.gitSync.otherBranchUpdate": {
+            "type": "string",
+            "enum": [
+              "merge",
+              "rebase"
+            ],
+            "enumDescriptions": [
+              "merge 커밋으로 합침 — 이미 push 한 내 커밋을 바꾸지 않음",
+              "내 커밋을 옮김 — 이미 push 한 커밋이면 강제 push 가 필요해짐"
+            ],
+            "default": "merge",
+            "order": 1,
+            "markdownDescription": "다른 브랜치(예: 내 feature 브랜치에 `origin/develop`)를 가져올 때 기본 방식"
+          },
+          "devBoost.gitSync.statusBar": {
+            "type": "boolean",
+            "default": true,
+            "order": 2,
+            "markdownDescription": "확인한 뒤 상태바에 `↓들어올 커밋 ↑나갈 커밋 ⚠충돌 예상` 표시 (누르면 목록). 다시 확인하기 전까지 바뀌지 않음"
+          }
+        }
+      },
+      {
         "title": "DevBoost: 이전 설정 이름",
         "properties": {
           "devBoost.mybatisRunner.enabled": {
@@ -1692,6 +1916,16 @@
       {
         "view": "devBoost.dbConsole.connections",
         "contents": "저장한 DB 연결이 없습니다.\n[연결 추가](command:devBoost.dbConsole.addConnection)\nOracle 12.1 이상에 직접 접속합니다 (Oracle Client 설치 불필요). 호스트 칸에 JDBC URL 을 붙여 넣어도 됩니다."
+      },
+      {
+        "view": "devBoost.gitSync.view",
+        "contents": "받기 전에 원격과 비교합니다. 확인은 fetch 만 하고 작업 파일은 그대로 둡니다.\n[$(refresh) 원격 확인](command:devBoost.gitSync.check)\n[$(git-branch) 다른 브랜치와 비교](command:devBoost.gitSync.chooseTarget)\n단축키 Ctrl+Alt+G 확인 · Ctrl+Alt+D 지금 파일을 원격과 비교"
+      }
+    ],
+    "submenus": [
+      {
+        "id": "devBoost.gitSync.menu",
+        "label": "DevBoost Git"
       }
     ]
   },

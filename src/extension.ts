@@ -13,6 +13,7 @@ import { importJump } from './features/codeTools/importJump';
 import { caseConverter } from './features/codeTools/caseConverter';
 import { jsBench } from './features/playground/jsBench';
 import { regexBench } from './features/playground/regexBench';
+import { gitSync } from './features/gitSync';
 
 /**
  * 기능 목록 — 묶음별로.
@@ -36,6 +37,8 @@ const FEATURES: Feature[] = [
   // Code Playground
   jsBench,
   regexBench,
+  // Git 동기화
+  gitSync,
 ];
 
 /** 현재 켜져 있는 기능 → 그 기능이 등록한 Disposable 목록 */
