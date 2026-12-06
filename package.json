@@ -3,7 +3,7 @@
   "displayName": "DevBoost",
   "description": "개발 편의 기능 모음 — 통합 검색(Search Everywhere), MyBatis SQL 실행, DB 스키마·테이블 정의서, JavaScript · 정규식 작업대, Git 동기화(받기 전에 원격과 비교) 등. 기능별로 켜고 끌 수 있음",
   "icon": "resources/icons/devboost.png",
-  "version": "0.37.0",
+  "version": "0.37.1",
   "publisher": "powerkkim",
   "license": "MIT",
   "repository": {
@@ -780,7 +780,7 @@
         },
         {
           "submenu": "devBoost.gitSync.menu",
-          "when": "config.devBoost.gitSync.enabled && gitOpenRepositoryCount != 0 && resourceScheme == file",
+          "when": "config.devBoost.gitSync.enabled && resourceScheme == file",
           "group": "devboost@9"
         }
       ],
@@ -1010,14 +1010,14 @@
       "explorer/context": [
         {
           "submenu": "devBoost.gitSync.menu",
-          "when": "config.devBoost.gitSync.enabled && gitOpenRepositoryCount != 0",
+          "when": "config.devBoost.gitSync.enabled",
           "group": "7_devboost@1"
         }
       ],
       "editor/title/context": [
         {
           "submenu": "devBoost.gitSync.menu",
-          "when": "config.devBoost.gitSync.enabled && gitOpenRepositoryCount != 0 && resourceScheme == file",
+          "when": "config.devBoost.gitSync.enabled && resourceScheme == file",
           "group": "devboost@1"
         }
       ],
@@ -1771,12 +1771,12 @@
               "merge"
             ],
             "enumDescriptions": [
-              "내 커밋을 받은 커밋 위로 옮김 — 이력이 한 줄 (push 전 커밋만 옮겨지므로 안전)",
+              "내 커밋을 받은 커밋 위로 옮김 — 이력이 한 줄. 내 커밋이 이미 다른 원격 브랜치에 올라가 있으면 merge 를 권함",
               "merge 커밋으로 합침"
             ],
             "default": "rebase",
             "order": 0,
-            "markdownDescription": "같은 브랜치의 원격(예: `origin/develop`)에서 받을 때 기본 방식. 업데이트 확인 창에서 다른 방식도 고를 수 있음"
+            "markdownDescription": "같은 브랜치의 원격(예: 지금 브랜치가 `develop` 이고 대상이 `origin/develop`)에서 받을 때 기본 방식. 업데이트 확인 창에서 다른 방식도 고를 수 있음. 이미 다른 원격 브랜치에 올린 내 커밋이 있으면 rebase 대신 merge 가 기본"
           },
           "devBoost.gitSync.otherBranchUpdate": {
             "type": "string",

@@ -2,7 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { Feature } from '../../core/feature';
-import { Commit, FileChange, GitRunner, gitRunner } from './git';
+import { Commit, FileChange, GitRunner, decodeBytes, gitRunner, isBinary } from './git';
 import {
   ConflictKind,
   RepoState,
@@ -11,6 +11,7 @@ import {
   SyncFile,
   UpdateMode,
   abort,
+  blockingUntracked,
   commitFiles,
   compare,
   currentBranch,
@@ -18,9 +19,11 @@ import {
   fetchTarget,
   filterSnapshot,
   listBranches,
+  predictRebase,
   repoRoot,
   repoState,
-  showFile,
+  showBytes,
+  staleReason,
   update,
 } from './sync';
 
@@ -90,8 +93,13 @@ type Node =
 const GROUP_TITLE: Record<Group, string> = { in: '← 들어올 변경', out: '→ 나갈 변경', conflict: '⚠ 충돌 예상' };
 
 function conflictText(f: SyncFile, exact: boolean): string {
-  const k: Record<ConflictKind, string> = { conflict: '충돌', auto: exact ? '양쪽 수정 · 자동 병합 예상' : '양쪽 수정', dirty: '커밋 안 한 수정과 겹침' };
-  return k[f.conflict!] + (f.dirtyStatus && f.conflict !== 'dirty' ? ' · 커밋 안 한 수정도 있음' : '');
+  const k: Record<ConflictKind, string> = {
+    conflict: '충돌',
+    blocked: '업데이트 막힘 — 같은 이름의 내 새 파일(추적 안 함)을 옮기거나 지우세요',
+    auto: exact ? '양쪽 수정 · 자동 병합 예상' : '양쪽 수정',
+    dirty: '커밋 안 한 수정과 겹침',
+  };
+  return k[f.conflict!] + (f.dirtyStatus && f.conflict !== 'dirty' && f.conflict !== 'blocked' ? ' · 커밋 안 한 수정도 있음' : '');
 }
 
 /** 목록에 보일 상태 글자 */
@@ -192,6 +200,7 @@ class SyncTree implements vscode.TreeDataProvider<Node>, vscode.FileDecorationPr
         else if (n.group === 'out') {
           const dirty = files.filter((f) => f.dirtyStatus).length;
           it.description = `커밋 ${s.outgoing.commits.length} · 파일 ${files.length}${dirty ? ` · 커밋 안 함 ${dirty}` : ''}`;
+          if (s.outgoing.pushed) it.tooltip = `내 커밋 중 ${s.outgoing.pushed}개는 이미 다른 원격 브랜치에 올라가 있습니다 — rebase 하면 다시 쓰여 강제 push 가 필요해집니다`;
         } else it.description = files.length ? String(files.length) : '없음';
         if (n.group === 'conflict' && !s.exact && files.length) it.tooltip = '양쪽에서 같은 파일을 고친 목록 (git 2.38 이상이면 실제로 충돌나는지까지 가림)';
         it.contextValue = `group-${n.group}`;
@@ -351,21 +360,16 @@ export const gitSync: Feature = {
     };
 
     /** 파일이 든 저장소 (가장 안쪽) */
+    /** 파일이 든 저장소 — 그 파일 폴더에서 git 에 묻는다 (vscode.git 이 열지 않은 중첩 저장소도 맞게) */
     const repoOf = async (file: string): Promise<Repo | undefined> => {
       await discover();
-      const hit = [...repos.values()].filter((r) => inside(r.root, file)).sort((a, b) => b.root.length - a.root.length)[0];
-      if (hit) return hit;
-      const dir = fs.existsSync(file) && fs.statSync(file).isDirectory() ? file : path.dirname(file);
+      const dir = await fs.promises.stat(file).then((st) => (st.isDirectory() ? file : path.dirname(file))).catch(() => path.dirname(file));
       const root = await repoRoot(gitRunner(gitPath ?? 'git', dir));
       return root ? addRepo(root) : undefined;
     };
 
     /** 비교 대상: 고른 것, 없으면 같은 브랜치의 원격 */
-    const targetOf = async (repo: Repo): Promise<{ target?: string; sameBranch: boolean }> => {
-      const def = await defaultTarget(repo.git);
-      if (repo.chosen) return { target: repo.chosen, sameBranch: !!def && repo.chosen === def };
-      return { target: def, sameBranch: true };
-    };
+    const targetOf = async (repo: Repo): Promise<{ target?: string }> => ({ target: repo.chosen ?? (await defaultTarget(repo.git)) });
 
     /** 원격 받기 (실패해도 계속 — 전에 받아 둔 것으로 비교) */
     const fetch = async (repo: Repo, target: string, reuse = false) => {
@@ -383,7 +387,7 @@ export const gitSync: Feature = {
     const checkRepo = async (repo: Repo) => {
       repo.error = undefined;
       try {
-        const { target, sameBranch } = await targetOf(repo);
+        const { target } = await targetOf(repo);
         if (!target) {
           const branch = await currentBranch(repo.git);
           repo.snapshot = undefined;
@@ -391,7 +395,7 @@ export const gitSync: Feature = {
           return;
         }
         await fetch(repo, target);
-        repo.snapshot = await compare(repo.git, target, sameBranch);
+        repo.snapshot = await compare(repo.git, target);
         repo.checkedAt = new Date();
       } catch (e) {
         repo.snapshot = undefined;
@@ -430,6 +434,13 @@ export const gitSync: Feature = {
     /** 비교 창 열기: 내 작업 파일 ↔ 비교 대상의 같은 파일 */
     const openDiff = async (root: string, file: string, oldPath: string | undefined, target: string) => {
       const mineFile = [file, oldPath].filter((p): p is string => !!p).map((p) => path.join(root, p)).find((p) => fs.existsSync(p));
+      const repo = [...repos.values()].find((r) => same(r.root, root)) ?? addRepo(root);
+      const theirs = await showBytes(repo.git, target, file);
+      const mine = mineFile ? await fs.promises.readFile(mineFile).catch(() => Buffer.alloc(0)) : Buffer.alloc(0);
+      if (isBinary(theirs) || isBinary(mine)) {
+        void vscode.window.showInformationMessage(`DevBoost: ${path.posix.basename(file)} 은(는) 바이너리 파일이라 비교 창을 열지 않습니다${mine.equals(theirs) ? ' (원격과 같음)' : ' (원격과 다름)'}.`);
+        return;
+      }
       const v = [...repos.values()].find((r) => same(r.root, root))?.fetchedAt ?? 0;
       const left = mineFile ? vscode.Uri.file(mineFile) : contentUri(root, '', file);
       const right = contentUri(root, target, file, v);
@@ -459,10 +470,14 @@ export const gitSync: Feature = {
       await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: '$(sync~spin) DevBoost: 원격 확인 중' }, () => fetch(repo, target, true));
       if (repo.fetchError) void vscode.window.showWarningMessage(`DevBoost: 원격을 받지 못해 전에 받아 둔 ${target} 과(와) 비교합니다.`);
       const rel = slash(path.relative(repo.root, uri.fsPath));
-      const theirs = await showFile(repo.git, target, rel);
-      const mine = fs.existsSync(uri.fsPath) ? fs.promises.readFile(uri.fsPath, 'utf8') : Promise.resolve('');
+      const theirs = await showBytes(repo.git, target, rel);
       const open = vscode.workspace.textDocuments.find((d) => d.uri.scheme === 'file' && same(d.uri.fsPath, uri.fsPath));
-      if ((open ? open.getText() : await mine) === theirs) {
+      // 저장 안 한 편집이 있으면 화면의 글로, 아니면 바이트로 견준다 (줄 끝 · 인코딩이 같으면 같게)
+      const sameAsRemote =
+        open?.isDirty
+          ? open.getText() === decode(repo.root, rel, theirs)
+          : await fs.promises.readFile(uri.fsPath).then((b) => b.equals(theirs)).catch(() => theirs.length === 0);
+      if (sameAsRemote) {
         void vscode.window.showInformationMessage(`DevBoost: ${path.basename(uri.fsPath)} 은(는) ${target} 과(와) 같습니다.`);
         return;
       }
@@ -475,7 +490,16 @@ export const gitSync: Feature = {
       if (!uri) return check();
       const repo = await repoOf(uri.fsPath);
       if (!repo) {
-        void vscode.window.showInformationMessage('DevBoost: git 저장소 안의 폴더가 아닙니다.');
+        // 저장소 여럿을 담은 폴더 (작업 영역 폴더 등): 그 안의 저장소들을 확인
+        const under = [...repos.values()].filter((r) => inside(uri.fsPath, r.root));
+        if (!under.length) {
+          void vscode.window.showInformationMessage('DevBoost: git 저장소 안의 폴더가 아닙니다.');
+          return;
+        }
+        for (const r of under) r.folder = undefined;
+        await vscode.window.withProgress({ location: { viewId: VIEW }, title: '원격 확인' }, () => Promise.all(under.map(checkRepo)));
+        render();
+        await vscode.commands.executeCommand(`${VIEW}.focus`);
         return;
       }
       const rel = slash(path.relative(repo.root, uri.fsPath));
@@ -503,8 +527,22 @@ export const gitSync: Feature = {
       await check(repo);
     };
 
-    /** ⬇ 업데이트 — 확인한 비교 대상으로 받는다 */
+    /** ⬇ 업데이트 — 확인한 비교 대상 커밋으로 받는다 (두 번 눌러도 한 번만) */
+    let updating = false;
     const doUpdate = async (arg?: unknown) => {
+      if (updating) {
+        void vscode.window.showInformationMessage('DevBoost: 업데이트가 이미 진행 중입니다.');
+        return;
+      }
+      updating = true;
+      try {
+        await runUpdate(arg);
+      } finally {
+        updating = false;
+      }
+    };
+
+    const runUpdate = async (arg?: unknown) => {
       const repo = await pickRepo(arg);
       if (!repo) return;
       if (!repo.snapshot) await check(repo);
@@ -519,25 +557,50 @@ export const gitSync: Feature = {
         void vscode.window.showWarningMessage('DevBoost: 분리된 HEAD 에서는 업데이트하지 않습니다. 브랜치로 바꾼 뒤 하세요.');
         return;
       }
+      // 확인한 뒤 브랜치를 바꾸거나 커밋했으면, 그때의 안내로 받지 않는다
+      const stale = await staleReason(repo.git, s);
+      if (stale) {
+        await recompare(repo);
+        void vscode.window.showWarningMessage(`DevBoost: ${stale}. 목록을 다시 계산했으니 확인하고 다시 업데이트하세요.`);
+        return;
+      }
       if (!s.incoming.commits.length) {
         void vscode.window.showInformationMessage(`DevBoost: ${s.target} 에서 받을 커밋이 없습니다 (${repo.checkedAt ? time(repo.checkedAt) : ''} 확인 기준).`);
         return;
       }
-      const preferred = (s.sameBranch ? cfg().get<UpdateMode>('sameBranchUpdate', 'rebase') : cfg().get<UpdateMode>('otherBranchUpdate', 'merge')) ?? 'rebase';
+      const blocked = await blockingUntracked(repo.git, s);
+      if (blocked.length) {
+        void vscode.window.showWarningMessage(
+          `DevBoost: 원격에서 새로 들어올 파일과 이름이 같은 내 새 파일(추적 안 함)이 있어 업데이트할 수 없습니다. 옮기거나 지운 뒤 하세요: ${blocked.slice(0, 5).join(', ')}${blocked.length > 5 ? ` 외 ${blocked.length - 5}개` : ''}`
+        );
+        return;
+      }
+
+      const out = s.outgoing.commits.length;
+      const merges = s.outgoing.commits.filter((c) => c.merge).length;
+      // 이미 다른 원격에 올린 내 커밋이 있으면 rebase 가 그것을 다시 쓰므로 merge 를 기본으로
+      let preferred: UpdateMode = s.sameBranch ? cfg().get<UpdateMode>('sameBranchUpdate', 'rebase') ?? 'rebase' : cfg().get<UpdateMode>('otherBranchUpdate', 'merge') ?? 'merge';
+      if (s.outgoing.pushed && preferred === 'rebase') preferred = 'merge';
       const other: UpdateMode = preferred === 'rebase' ? 'merge' : 'rebase';
       const dirty = (await repoChanges(repo)).length;
+      const rebaseTrial = out ? await predictRebase(repo.git, s).catch(() => undefined) : null;
+      const realConflicts = s.conflicts.filter((c) => c.conflict === 'conflict').length;
       const lines = [
-        `${s.branch} 에 ${s.target} 의 커밋 ${s.incoming.commits.length}개를 받습니다 (${repo.checkedAt ? time(repo.checkedAt) : ''} 확인한 내용).`,
-        s.outgoing.commits.length ? (preferred === 'rebase' ? `내 커밋 ${s.outgoing.commits.length}개는 받은 커밋 위로 옮겨집니다 (한 줄 이력).` : `내 커밋 ${s.outgoing.commits.length}개와 합치는 merge 커밋이 생깁니다.`) : '',
+        `${s.branch} 에 ${s.target} 의 커밋 ${s.incoming.commits.length}개를 받습니다 (${repo.checkedAt ? time(repo.checkedAt) : ''} 확인한 내용까지만).`,
+        out ? `rebase: 내 커밋 ${out}개를 받은 커밋 위로 옮깁니다 (한 줄 이력). merge: 합치는 merge 커밋이 생깁니다.` : '',
+        s.outgoing.pushed ? `⚠ 내 커밋 중 ${s.outgoing.pushed}개는 이미 다른 원격 브랜치에 올라가 있습니다 — rebase 하면 다시 쓰여 강제 push 가 필요해지므로 merge 를 권합니다.` : '',
+        merges ? `⚠ 내 커밋에 merge 커밋 ${merges}개가 있습니다 — rebase 하면 한 줄로 펴집니다.` : '',
         dirty ? `커밋 안 한 수정 ${dirty}개는 잠시 치웠다가 다시 올립니다.` : '',
-        s.conflicts.some((c) => c.conflict === 'conflict') ? `⚠ 충돌 예상 ${s.conflicts.filter((c) => c.conflict === 'conflict').length}개 — 멈추면 정리하거나 취소할 수 있습니다.` : '',
+        realConflicts ? `⚠ 충돌 예상 ${realConflicts}개 — 멈추면 정리하거나 취소할 수 있습니다.` : '',
+        rebaseTrial ? `⚠ rebase 시험: 내 커밋 "${rebaseTrial.commit.subject}" 를 옮길 때 충돌 (${rebaseTrial.files.slice(0, 3).join(', ')}${rebaseTrial.files.length > 3 ? ' …' : ''}).` : '',
+        rebaseTrial === null && out && !realConflicts ? 'rebase 시험: 내 커밋을 하나씩 옮겨 봤고 충돌이 없습니다.' : '',
         s.conflicts.some((c) => c.conflict === 'dirty') ? `⚠ 커밋 안 한 수정과 겹치는 파일 ${s.conflicts.filter((c) => c.conflict === 'dirty').length}개 — 다시 올릴 때 충돌날 수 있습니다.` : '',
       ].filter(Boolean);
       const label = (m: UpdateMode) => (m === 'rebase' ? 'rebase 로 받기' : 'merge 로 받기');
       const choice = await vscode.window.showWarningMessage('DevBoost: 업데이트', { modal: true, detail: lines.join('\n') }, label(preferred), label(other));
       if (!choice) return;
       const mode: UpdateMode = choice === label('rebase') ? 'rebase' : 'merge';
-      const r = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `DevBoost: ${mode} 로 받는 중…` }, () => update(repo.git, s.target, mode));
+      const r = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `DevBoost: ${mode} 로 받는 중…` }, () => update(repo.git, s, mode));
       await recompare(repo);
       if (r.ok) {
         void vscode.window.showInformationMessage(`DevBoost: ${s.target} 의 커밋 ${s.incoming.commits.length}개를 ${mode} 로 받았습니다.`);
@@ -545,7 +608,7 @@ export const gitSync: Feature = {
       }
       if (r.stopped) {
         const pick = await vscode.window.showErrorMessage(
-          `DevBoost: 충돌로 ${r.stopped} 이(가) 멈췄습니다. 소스 제어에서 충돌을 정리해 계속하거나, 취소하면 받기 전으로 돌아갑니다.`,
+          `DevBoost: 충돌로 ${r.stopped} 이(가) 멈췄습니다. 소스 제어에서 충돌을 정리해 계속하거나, 취소하면 받기 전으로 돌아갑니다.${dirty ? ' 커밋 안 한 수정은 잠시 치워져 있고, 끝내거나 취소하면 돌아옵니다.' : ''}`,
           '소스 제어 열기',
           '취소(원래대로)'
         );
@@ -558,15 +621,15 @@ export const gitSync: Feature = {
 
     /** 커밋 안 한 변경 (업데이트 안내용) */
     const repoChanges = async (repo: Repo) => {
-      const r = await repo.git(['status', '--porcelain=v1', '-z', '--untracked-files=no']);
+      const r = await repo.git(['--no-optional-locks', 'status', '--porcelain=v1', '-z', '--untracked-files=no']);
       return r.code === 0 ? r.stdout.split('\0').filter((x) => x.length > 3) : [];
     };
 
     /** 받지 않고 다시 비교 (업데이트 · 취소 뒤) */
     const recompare = async (repo: Repo) => {
       try {
-        const { target, sameBranch } = await targetOf(repo);
-        if (target) repo.snapshot = await compare(repo.git, target, sameBranch);
+        const { target } = await targetOf(repo);
+        if (target) repo.snapshot = await compare(repo.git, target);
         repo.checkedAt = new Date();
       } catch (e) {
         repo.error = e instanceof SyncError ? e.message : String(e);
@@ -593,11 +656,21 @@ export const gitSync: Feature = {
       await recompare(repo);
     };
 
+    /** 저장소 파일의 바이트 → 글. 그 파일을 VS Code 가 여는 인코딩으로 (열려 있으면 그 문서의 인코딩, 아니면 files.encoding) */
+    const decode = (root: string, file: string, bytes: Uint8Array): string => {
+      const uri = vscode.Uri.file(path.join(root, file));
+      const open = vscode.workspace.textDocuments.find((d) => d.uri.scheme === 'file' && same(d.uri.fsPath, uri.fsPath)) as (vscode.TextDocument & { encoding?: string }) | undefined;
+      const filesCfg = vscode.workspace.getConfiguration('files', uri);
+      return decodeBytes(bytes, open?.encoding ?? filesCfg.get<string>('encoding', 'utf8'), filesCfg.get<boolean>('autoGuessEncoding', false));
+    };
+
     const content: vscode.TextDocumentContentProvider = {
       provideTextDocumentContent: async (uri) => {
         const { root, ref } = JSON.parse(uri.query) as { root: string; ref: string };
         const repo = [...repos.values()].find((r) => same(r.root, root)) ?? addRepo(root);
-        return showFile(repo.git, ref, uri.path.replace(/^\//, ''));
+        const file = uri.path.replace(/^\//, '');
+        const bytes = await showBytes(repo.git, ref, file);
+        return isBinary(bytes) ? '(바이너리 파일)' : decode(root, file, bytes);
       },
     };
 

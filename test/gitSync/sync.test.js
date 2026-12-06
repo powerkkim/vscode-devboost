@@ -7,7 +7,7 @@ const path = require('path');
 const { execFileSync } = require('child_process');
 
 const OUT = path.join(__dirname, '..', '..', 'out', 'features', 'gitSync');
-const { gitRunner, parseNameStatus, parsePorcelain, parseMergeTree, remoteOf } = require(path.join(OUT, 'git.js'));
+const { gitRunner, parseNameStatus, parsePorcelain, parseMergeTree, remoteOf, decodeBytes, webEncoding, isBinary } = require(path.join(OUT, 'git.js'));
 const sync = require(path.join(OUT, 'sync.js'));
 
 const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@x', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@x', GIT_CONFIG_NOSYSTEM: '1', HOME: os.tmpdir() };
@@ -58,8 +58,8 @@ test('출력 읽기: name-status · porcelain · merge-tree · 원격 이름', (
     { status: 'R', path: 'b.txt', oldPath: 'a2.txt' },
     { status: 'M', path: 'c.txt' },
   ]);
-  assert.deepStrictEqual(parseMergeTree('abc123\nboth.txt\nboth.txt\nx/y.txt\n\nAuto-merging\n'), ['both.txt', 'x/y.txt']);
-  assert.deepStrictEqual(parseMergeTree('abc123\n'), []);
+  assert.deepStrictEqual(parseMergeTree('abc123\0both.txt\0both.txt\0q"t\\x.txt\0\0Auto-merging\0'), { tree: 'abc123', files: ['both.txt', 'q"t\\x.txt'] });
+  assert.deepStrictEqual(parseMergeTree('abc123\0'), { tree: 'abc123', files: [] });
   assert.strictEqual(remoteOf('origin/feature/a', ['origin', 'up']), 'origin');
   assert.strictEqual(remoteOf('team/a/develop', ['team', 'team/a']), 'team/a');
   assert.strictEqual(remoteOf('develop', ['origin']), undefined);
@@ -92,14 +92,14 @@ test('비교: 들어올 · 나갈 · 충돌 예상(충돌 · 자동 병합 · �
   const mineBefore = fs.readFileSync(path.join(me, 'theirs.txt'), 'utf8');
 
   // fetch 전: 받아 둔 것이 없어 들어올 것이 없다
-  let s = await sync.compare(g, target, true);
+  let s = await sync.compare(g, target);
   assert.strictEqual(s.incoming.commits.length, 0);
 
   assert.strictEqual(await sync.fetchTarget(g, target), 'origin');
   assert.strictEqual(sh(me, 'rev-parse', 'HEAD'), headBefore, 'fetch 가 내 브랜치를 바꿈');
   assert.strictEqual(fs.readFileSync(path.join(me, 'theirs.txt'), 'utf8'), mineBefore, 'fetch 가 작업 파일을 바꿈');
 
-  s = await sync.compare(g, target, true);
+  s = await sync.compare(g, target);
   assert.strictEqual(s.branch, 'main');
   assert.deepStrictEqual(s.incoming.commits.map((c) => c.subject), ['other work']);
   assert.deepStrictEqual(s.outgoing.commits.map((c) => c.subject), ['my work']);
@@ -126,7 +126,7 @@ test('비교: 들어올 · 나갈 · 충돌 예상(충돌 · 자동 병합 · �
   assert.deepStrictEqual(cf.map((x) => x.path).sort(), ['auto.txt', 'both.txt', 'dirty.txt', 'new.txt', 'theirs.txt']);
 
   // 업데이트(rebase): both.txt 충돌로 멈춘다 → 취소하면 원래대로
-  const r = await sync.update(g, target, 'rebase');
+  const r = await sync.update(g, s, 'rebase');
   assert.strictEqual(r.ok, false);
   assert.strictEqual(r.stopped, 'rebase');
   assert.strictEqual(await sync.repoState(g), 'rebase');
@@ -147,15 +147,15 @@ test('업데이트: 같은 브랜치는 rebase 로 한 줄, 커밋 안 한 수�
 
   const g = git(me);
   await sync.fetchTarget(g, 'origin/main');
-  const s = await sync.compare(g, 'origin/main', true);
+  const s = await sync.compare(g, 'origin/main');
   assert.strictEqual(s.conflicts.length, 0);
-  const r = await sync.update(g, 'origin/main', 'rebase');
+  const r = await sync.update(g, s, 'rebase');
   assert.ok(r.ok, r.message);
   // 한 줄: 내 커밋의 부모가 원격 커밋, merge 커밋 없음
   assert.strictEqual(sh(me, 'log', '--format=%s', '-2').trim(), 'mine\nother');
   assert.strictEqual(sh(me, 'rev-list', '--merges', '--count', 'HEAD').trim(), '0');
   assert.match(fs.readFileSync(path.join(me, 'auto.txt'), 'utf8'), /dirty 7/);
-  const after = await sync.compare(g, 'origin/main', true);
+  const after = await sync.compare(g, 'origin/main');
   assert.strictEqual(after.incoming.commits.length, 0);
   assert.strictEqual(after.outgoing.commits.length, 1);
 });
@@ -179,14 +179,14 @@ test('다른 브랜치와 비교 · merge 로 가져오기, 진행 중 상태 �
   assert.ok(!br.remote.some((b) => b.endsWith('/HEAD')));
   assert.deepStrictEqual(br.local.sort(), ['feature/x', 'main']);
 
-  const s = await sync.compare(g, 'origin/develop', false);
+  const s = await sync.compare(g, 'origin/develop');
   assert.strictEqual(s.sameBranch, false);
   assert.deepStrictEqual(s.incoming.files.map((f) => f.path), ['theirs.txt']);
-  const r = await sync.update(g, 'origin/develop', 'merge');
+  const r = await sync.update(g, s, 'merge');
   assert.ok(r.ok, r.message);
   assert.strictEqual(sh(me, 'rev-list', '--merges', '--count', 'HEAD').trim(), '1');
 
-  await assert.rejects(sync.compare(g, 'origin/nope', false), /없습니다/);
+  await assert.rejects(sync.compare(g, 'origin/nope'), /없습니다/);
 });
 
 for (const mode of ['rebase', 'merge']) {
@@ -198,9 +198,194 @@ for (const mode of ['rebase', 'merge']) {
     write(me, 'dirty.txt', lines(10, { 3: 'me 3' }));
     const g = git(me);
     await sync.fetchTarget(g, 'origin/main');
-    const r = await sync.update(g, 'origin/main', mode);
+    const r = await sync.update(g, await sync.compare(g, 'origin/main'), mode);
     assert.strictEqual(r.ok, false, r.message);
     assert.match(r.message, /커밋 안 한 수정/);
     assert.match(sh(me, 'stash', 'list'), /autostash/i, '수정은 stash 에 남아 있다');
   });
 }
+
+// ───────── 검증에서 나온 경우들 (0.37.1) ─────────
+
+test('[1] 확인한 커밋까지만 받는다 — 확인 뒤 원격이 더 움직여도', async (t) => {
+  const { me, other, git } = setup(t);
+  write(other, 'theirs.txt', lines(10, { 1: 'o1' }));
+  sh(other, 'commit', '-am', 'o1');
+  sh(other, 'push', 'origin', 'HEAD:main');
+  const g = git(me);
+  await sync.fetchTarget(g, 'origin/main');
+  const s = await sync.compare(g, 'origin/main');
+  assert.strictEqual(s.incoming.commits.length, 1);
+  // 확인한 뒤 원격에 커밋이 하나 더 (자동 fetch 등)
+  write(other, 'theirs.txt', lines(10, { 1: 'o1', 2: 'o2' }));
+  sh(other, 'commit', '-am', 'o2');
+  sh(other, 'push', 'origin', 'HEAD:main');
+  await sync.fetchTarget(g, 'origin/main');
+  const r = await sync.update(g, s, 'rebase');
+  assert.ok(r.ok, r.message);
+  assert.strictEqual(sh(me, 'log', '--format=%s', '-1').trim(), 'o1', '안내한 커밋까지만');
+});
+
+test('[1] 확인한 뒤 브랜치를 바꾸거나 커밋하면 알아본다', async (t) => {
+  const { me, git } = setup(t);
+  const g = git(me);
+  const s = await sync.compare(g, 'origin/main');
+  assert.strictEqual(await sync.staleReason(g, s), undefined);
+  sh(me, 'checkout', '-b', 'topic');
+  assert.match(await sync.staleReason(g, s), /브랜치가 바뀌었습니다/);
+  sh(me, 'checkout', 'main');
+  write(me, 'mine.txt', 'x\n');
+  sh(me, 'commit', '-am', 'x');
+  assert.match(await sync.staleReason(g, s), /커밋이 바뀌었습니다/);
+});
+
+test('[2] origin/main 에서 만든 feature 를 push 했으면: 같은 브랜치 아님, 올린 커밋 수를 센다', async (t) => {
+  const { me, other, git } = setup(t);
+  write(other, 'theirs.txt', lines(10, { 1: 'o1' }));
+  sh(other, 'commit', '-am', 'o1');
+  sh(other, 'push', 'origin', 'HEAD:main');
+  sh(me, 'checkout', '-b', 'feat', 'origin/main'); // upstream = origin/main
+  write(me, 'mine.txt', lines(10, { 1: 'f1' }));
+  sh(me, 'commit', '-am', 'f1');
+  sh(me, 'push', 'origin', 'feat'); // -u 없이
+  write(me, 'mine.txt', lines(10, { 1: 'f1', 2: 'f2' }));
+  sh(me, 'commit', '-am', 'f2'); // 아직 안 올린 것
+  const g = git(me);
+  assert.strictEqual(await sync.defaultTarget(g), 'origin/main');
+  await sync.fetchTarget(g, 'origin/main');
+  const s = await sync.compare(g, 'origin/main');
+  assert.strictEqual(s.sameBranch, false, '이름이 다르면 같은 브랜치가 아님');
+  assert.strictEqual(s.outgoing.commits.length, 2);
+  assert.strictEqual(s.outgoing.pushed, 1);
+  // 같은 이름의 원격이면 같은 브랜치
+  sh(me, 'checkout', 'main');
+  assert.strictEqual((await sync.compare(g, 'origin/main')).sameBranch, true);
+});
+
+test('[3] 따옴표 · 역슬래시가 든 경로도 충돌로 바르게', async (t) => {
+  const { me, other, git } = setup(t);
+  if (process.platform === 'win32') return t.skip('Windows 파일 이름에 " 를 쓸 수 없음');
+  const name = 'q"uo\\te.txt';
+  for (const d of [other]) {
+    write(d, name, lines(5));
+    sh(d, 'add', '.');
+    sh(d, 'commit', '-m', 'add');
+    sh(d, 'push', 'origin', 'HEAD:main');
+  }
+  sh(me, 'pull', '-q', 'origin', 'main');
+  write(other, name, lines(5, { 2: 'o' }));
+  sh(other, 'commit', '-am', 'o');
+  sh(other, 'push', 'origin', 'HEAD:main');
+  write(me, name, lines(5, { 2: 'm' }));
+  sh(me, 'commit', '-am', 'm');
+  const g = git(me);
+  await sync.fetchTarget(g, 'origin/main');
+  const s = await sync.compare(g, 'origin/main');
+  assert.deepStrictEqual(s.conflicts.map((c) => `${c.conflict} ${c.path}`), [`conflict ${name}`]);
+});
+
+test('[4] rebase 시험: 양 끝은 충돌이 없어도 중간 커밋에서 멈추는 것을 잡는다', async (t) => {
+  const { me, other, git } = setup(t);
+  write(other, 'both.txt', lines(10, { 5: 'other 5' }));
+  sh(other, 'commit', '-am', 'o');
+  sh(other, 'push', 'origin', 'HEAD:main');
+  write(me, 'both.txt', lines(10, { 5: 'mine 5' }));
+  sh(me, 'commit', '-am', '고침');
+  write(me, 'both.txt', lines(10));
+  sh(me, 'commit', '-am', '되돌림');
+  const g = git(me);
+  await sync.fetchTarget(g, 'origin/main');
+  const s = await sync.compare(g, 'origin/main');
+  assert.strictEqual(s.conflicts.filter((c) => c.conflict === 'conflict').length, 0, '양 끝 병합은 충돌 없음');
+  const p = await sync.predictRebase(g, s);
+  assert.ok(p, 'rebase 는 멈춘다');
+  assert.strictEqual(p.commit.subject, '고침');
+  assert.deepStrictEqual(p.files, ['both.txt']);
+  const r = await sync.update(g, s, 'rebase');
+  assert.strictEqual(r.stopped, 'rebase', '실제로도 멈춤');
+  await sync.abort(g, 'rebase');
+  // 충돌 없는 경우는 null
+  const { me: me2, git: git2 } = setup(t);
+  write(me2, 'mine.txt', 'x\n');
+  sh(me2, 'commit', '-am', 'x');
+  const g2 = git2(me2);
+  assert.strictEqual(await sync.predictRebase(g2, await sync.compare(g2, 'origin/main')), null);
+});
+
+test('[5] 들어올 새 파일과 같은 이름의 내 추적 안 하는 파일: 막힘으로 분류하고 미리 찾는다', async (t) => {
+  const { me, other, git } = setup(t);
+  write(other, 'new.txt', 'theirs\n');
+  sh(other, 'add', '.');
+  sh(other, 'commit', '-m', 'new');
+  sh(other, 'push', 'origin', 'HEAD:main');
+  write(me, 'new.txt', 'mine\n');
+  const g = git(me);
+  await sync.fetchTarget(g, 'origin/main');
+  const s = await sync.compare(g, 'origin/main');
+  assert.deepStrictEqual(s.conflicts.map((c) => `${c.conflict} ${c.path}`), ['blocked new.txt']);
+  assert.deepStrictEqual(await sync.blockingUntracked(g, s), ['new.txt']);
+  fs.renameSync(path.join(me, 'new.txt'), path.join(me, 'new.bak'));
+  assert.deepStrictEqual(await sync.blockingUntracked(g, s), []);
+});
+
+test('[6] 안내 글은 언어와 상관없이 영어로 나온다 (판정은 상태로)', async (t) => {
+  const { me } = setup(t);
+  const run = gitRunner('git', me);
+  process.env.LANGUAGE = 'ko';
+  try {
+    const r = await run(['rebase', '--bogus-option']);
+    assert.notStrictEqual(r.code, 0);
+    assert.match(r.stderr, /unknown option|usage/i);
+  } finally {
+    delete process.env.LANGUAGE;
+  }
+});
+
+test('[7] 줄 끝 CRLF: 작업 파일과 같은 바이트로 꺼낸다', async (t) => {
+  const { me, other, git } = setup(t);
+  write(other, 'crlf.txt', 'a\nb\n');
+  sh(other, 'add', '.');
+  sh(other, 'commit', '-m', 'crlf');
+  sh(other, 'push', 'origin', 'HEAD:main');
+  sh(me, 'config', 'core.autocrlf', 'true');
+  sh(me, '-c', 'core.autocrlf=true', 'pull', '-q', 'origin', 'main');
+  const g = git(me);
+  const disk = fs.readFileSync(path.join(me, 'crlf.txt'));
+  assert.strictEqual(disk.toString(), 'a\r\nb\r\n');
+  assert.ok((await sync.showBytes(g, 'refs/remotes/origin/main', 'crlf.txt')).equals(disk));
+});
+
+test('[8] 인코딩: euc-kr · utf-8 BOM · 바이너리', () => {
+  const euc = Buffer.from([0xc7, 0xd1, 0xb1, 0xdb]); // "한글" euc-kr
+  assert.strictEqual(decodeBytes(euc, 'euckr'), '한글');
+  assert.strictEqual(decodeBytes(euc, 'utf8', true), '한글', 'utf8 로 안 풀리면 추측');
+  assert.notStrictEqual(decodeBytes(euc, 'utf8', false), '한글');
+  assert.strictEqual(decodeBytes(Buffer.from('﻿한글', 'utf8'), 'utf8bom'), '한글');
+  assert.strictEqual(decodeBytes(Buffer.from('한글', 'utf8'), 'utf8', true), '한글');
+  assert.strictEqual(webEncoding('windows1252'), 'windows-1252');
+  assert.strictEqual(webEncoding('iso885915'), 'iso-8859-15');
+  assert.ok(isBinary(Buffer.from([0x89, 0x50, 0x00, 0x01])));
+  assert.ok(!isBinary(Buffer.from('글자')));
+});
+
+test('[10] 로컬에 origin/main 이라는 브랜치가 있어도 원격 것을 본다', async (t) => {
+  const { me, other, git } = setup(t);
+  write(other, 'theirs.txt', lines(10, { 1: 'o' }));
+  sh(other, 'commit', '-am', 'o');
+  sh(other, 'push', 'origin', 'HEAD:main');
+  sh(me, 'branch', 'origin/main'); // 헷갈리는 로컬 브랜치
+  const g = git(me);
+  await sync.fetchTarget(g, 'origin/main');
+  const s = await sync.compare(g, 'origin/main');
+  assert.strictEqual(s.targetRef, 'refs/remotes/origin/main');
+  assert.strictEqual(s.incoming.commits.length, 1);
+});
+
+test('[11] 중첩 저장소는 나갈 변경에 폴더로 나오지 않는다', async (t) => {
+  const { me, git } = setup(t);
+  sh(me, 'init', '-q', 'sub/nested');
+  write(me, 'sub/nested/x.txt', 'x\n');
+  write(me, 'sub/plain.txt', 'p\n');
+  const s = await sync.compare(git(me), 'origin/main');
+  assert.deepStrictEqual(s.outgoing.files.map((f) => f.path), ['sub/plain.txt']);
+});

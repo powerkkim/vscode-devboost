@@ -197,3 +197,24 @@ test('켜기만 해서는 git 을 돌리지 않는다', async (t) => {
   assert.deepStrictEqual(await ui.provider.getChildren(), []);
   assert.ok(!ui.status.visible);
 });
+
+test('확인한 뒤 브랜치를 바꾸면 업데이트하지 않고 다시 계산한다, 바이너리는 비교 창 대신 안내', async (t) => {
+  const { me, other } = repos(t);
+  write(other, 'a.txt', 'a other\n');
+  fs.writeFileSync(path.join(other, 'img.bin'), Buffer.from([1, 0, 2, 3]));
+  sh(other, 'add', '.');
+  sh(other, 'commit', '-m', '동료');
+  sh(other, 'push', 'origin', 'HEAD:main');
+  const { ui, cmd, state } = start(t, me, { modal: 'rebase 로 받기' });
+  await cmd('devBoost.gitSync.check');
+  sh(me, 'checkout', '-q', '-b', 'topic');
+  const head = sh(me, 'rev-parse', 'HEAD');
+  await cmd('devBoost.gitSync.update');
+  assert.match(state.warnings.at(-1), /브랜치가 바뀌었습니다/);
+  assert.strictEqual(sh(me, 'rev-parse', 'HEAD'), head, '받지 않음');
+
+  ui.executed.length = 0;
+  await cmd('devBoost.gitSync.openDiff', me, 'img.bin', undefined, 'origin/main');
+  assert.ok(!ui.executed.some((a) => a[0] === 'vscode.diff'));
+  assert.match(ui.infos.at(-1), /바이너리/);
+});
