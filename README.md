@@ -11,7 +11,7 @@
 | **Search Everywhere** | 클래스·파일·심볼·텍스트 통합 검색 | `Shift` 두 번 / `Ctrl+Alt+Shift+F` | `devBoost.searchEverywhere.enabled` |
 | **DB 콘솔** | **DB 연결 · 콘솔** — Oracle(12.1 이상)·PostgreSQL·MySQL/MariaDB 에 직접 접속해 쿼리 실행, 결과는 실행한 문장 아래와 하단 패널 `DB 결과` | 사이드바 DevBoost → `DB 연결` / 콘솔에서 `Ctrl+Enter` | `devBoost.dbConsole.enabled` (묶음) |
 | | **Mapper 쿼리 실행** — MyBatis mapper XML 쿼리를 콘솔에서 실행, 콘솔 왼쪽 칸에서 파라미터 값을 바꾸면 if·foreach 까지 다시 풀림 | `Ctrl+Alt+Enter`·우클릭 / 쿼리 위 `▶ 콘솔에서 실행`·`SQL 복사` | `devBoost.dbConsole.mybatis.enabled` |
-| | **SQL 로그** — 터미널에서 실행한 서버의 SQL 로그(MyBatis·log4jdbc)에서 쿼리를 골라 콘솔로 | 상태바 `SQL 요청 n` / `Ctrl+Alt+L` | `devBoost.dbConsole.sqlLog.enabled` |
+| | **SQL 로그** — 터미널에 찍힌 서버 로그(MyBatis·log4jdbc)에서 쿼리를 가져와 콘솔로 | 터미널 우클릭 / `Ctrl+Alt+L` / 상태바 `SQL 로그` | `devBoost.dbConsole.sqlLog.enabled` |
 | | **스키마 · 테이블 정의서** — 스키마 가져오기, 테이블 정의서(Excel) | 명령 `DevBoost · DB 콘솔: 스키마 가져오기 · 테이블 정의서` | `devBoost.dbConsole.schema.enabled` |
 | **API 콘솔** | API 요청을 모음으로 저장해 두고 보내 보기 (환경 변수 · 기록 · cURL · Postman 모음 가져오기). Controller 메서드에서 바로 열기, 브라우저 캡처로 실제 호출과 로그인 상태 이어받기 | `Ctrl+Alt+A` / Controller 위 `API 콘솔` | `devBoost.apiConsole.enabled` |
 | **Source Atlas** | 열린 Vue 파일의 컴포넌트·API·서버 흐름 화면 | Vue 파일 우클릭 → `Atlas 화면 열기` | `devBoost.sourceAtlas.enabled` |
@@ -127,7 +127,9 @@ DB 마다 다른 것(접속·실행·딕셔너리·오류 안내·SQL 글 규칙
 
 ### DB 콘솔 · SQL 로그
 
-VS Code 터미널에서 서버를 실행하면(`gradlew bootRun`, `mvn spring-boot:run`) 로그의 쿼리를 읽어 기억해 둡니다.
+터미널에 찍힌 서버 로그에서 쿼리를 가져옵니다. **누른 그 순간에** 터미널에 남아 있는 로그를 읽습니다 — 서버가 도는 동안에는 아무것도 하지 않습니다 (로그를 엿보거나 쌓지 않아, 로그가 쏟아져도 느려지지 않음). 서버를 어떻게 띄웠든 같습니다: F5 · Run · `mvn spring-boot:run` · `gradlew bootRun` · 플러그인보다 먼저 떠 있던 서버.
+
+- 터미널 우클릭 → `SQL 로그 — 이 터미널에서 가져오기`, 또는 `Ctrl+Alt+L` · 상태바 `SQL 로그` (마지막으로 쓴 터미널에서)
 
 - **MyBatis 로그** (`==> Preparing` / `==> Parameters`): `?` 자리에 값을 채웁니다
 - **log4jdbc 로그** (`jdbc.sqltiming`, `jdbc.sqlonly`): 값이 들어간 여러 줄 SQL 을 `{executed in N msec}` 까지 그대로 가져오고 실행 시간을 표시합니다
@@ -140,19 +142,17 @@ VS Code 터미널에서 서버를 실행하면(`gradlew bootRun`, `mvn spring-bo
 → SELECT * FROM TB_USER WHERE DEPT_CD = 'D001' AND REG_DT >= TIMESTAMP '2026-11-01 00:00:00.0'
 ```
 
-- `Ctrl+Alt+L` 또는 상태바 `SQL 요청 n` 을 누르면 **고르는 창**이 열립니다 (명령 `DevBoost · SQL 로그: 최근 쿼리를 DB 콘솔로`)
+- 가져오면 **고르는 창**이 열립니다 (명령 `DevBoost · DB 콘솔: SQL 로그 — 이 터미널에서 가져오기`)
   - 왼쪽 목록: 종류, 이름, 테이블, 건수·실행 시간, 넘어간 값이 보이는 조건 하나 / 오른쪽: 고른 쿼리의 전체 SQL
   - 찾기 칸에 테이블·칼럼·값을 적으면 SQL 전체에서 찾습니다. `↑` `↓` 로 옮기고 `Enter` 로 **DB 콘솔**에 옮깁니다 (로그용 콘솔 하나에 이어 넣어, 보낼 때마다 콘솔 · 접속이 늘지 않습니다). `Ctrl+C` 는 복사
-  - 창을 연 순간의 목록(최근 요청 10개, 새 것부터)을 그대로 보여 줍니다. 그 뒤 들어온 쿼리는 닫고 다시 열면 보입니다
-- 상태바 `SQL 요청 n` 에 마우스를 올리면 최근 요청(`GET /url · 200 · 236ms · 쿼리 14`)을 보고, 누르면 그 요청을 연 창이 열립니다
+  - 창을 연 순간에 읽은 목록(터미널에 남은 로그의 끝에서부터 최근 요청 10개)을 그대로 보여 줍니다. 그 뒤 찍힌 로그는 `새로 고침`(`F5`)으로 터미널을 다시 읽습니다 — 화면을 조회하고 `새로 고침` 하면 방금 돈 쿼리가 맨 위에
 
-화면 크기 · 비우기
+화면 크기
 - 경계선을 끌어 왼쪽 목록 너비, 요청 안 쿼리 목록 높이를 바꿉니다 (두 번 누르면 처음 크기). 크기는 기억합니다
 - 수집 필터(제외 · 포함) 칸은 접혀 있고 `▸ 수집 필터` 를 누르면 펴집니다. `SQL 크게` 는 오른쪽을 SQL 로 채웁니다
-- `비우기`(`Ctrl+Alt+Shift+L`, 상태바 안내에도 있음): 모은 쿼리를 모두 지웁니다. 비운 뒤 보고 싶은 화면에 들어가고 `새로 고침` 을 누르면 그 화면의 쿼리만 보입니다 (창은 열어 둔 채로)
 
 요청별로 보기 (기본)
-- 최근 **요청 10개**를 기억하고, 요청마다 그 요청이 돌린 쿼리를 50개까지 담습니다 (`devBoost.dbConsole.sqlLog.maxRequests`)
+- 최근 **요청 10개**를 보여 주고, 요청마다 그 요청이 돌린 쿼리를 50개까지 담습니다 (`devBoost.dbConsole.sqlLog.maxRequests`)
 - 왼쪽에 요청(`GET /api/posts` · 상태 · 걸린 시간 · 쿼리 수), 오른쪽에 그 요청의 쿼리를 돈 차례대로(`+12ms`) 보여 줍니다
 - `묶음째 새 콘솔로`(Enter): 그 요청의 쿼리를 차례대로 한 콘솔에 넣습니다. `Alt+Enter` 는 고른 쿼리 하나만
 - `↑` `↓` 요청, `Alt+↑` `Alt+↓` 요청 안의 쿼리, `Ctrl+1` · `Ctrl+2` 요청별 · 쿼리별 바꾸기
@@ -164,28 +164,17 @@ VS Code 터미널에서 서버를 실행하면(`gradlew bootRun`, `mvn spring-bo
 
 조건
 - 쿼리가 로그에 찍혀야 합니다: MyBatis 는 mapper 로그 수준 DEBUG (예: `logging.level.com.example.mapper=debug`), log4jdbc 는 `jdbc.sqltiming` 또는 `jdbc.sqlonly` 로거
-- 터미널의 셸 통합이 켜져 있어야 합니다 (VS Code 1.93 이상, PowerShell·Git Bash·bash·zsh. 명령 프롬프트(cmd)는 읽지 못함)
-- 이 기능이 켜진 뒤에 시작한 명령부터 읽습니다. 쿼리는 메모리에만 두고 VS Code 를 닫으면 사라집니다
-- 플러그인을 켜기(업데이트) 전에 띄워 둔 서버: 터미널에서 SQL 로그를 드래그해 고르고 우클릭 → `SQL 로그 — 고른 로그에서 읽기` (편집기에서 고른 글 · 클립보드의 로그도 됨)
-- Run · Debug(F5, ▷ `Run Java`, `Run` · `Debug` 링크, Spring Boot Dashboard)로 띄운 Java 서버는 **출력이 디버그 콘솔이어야** 읽을 수 있습니다. Java 디버거는 기본으로 자기 터미널(`Debug: 앱 이름`)에 띄우는데, 이 터미널은 VS Code 가 확장에 내용을 넘겨주지 않기 때문입니다
-  - 명령 `SQL 로그 — 디버그 콘솔로 전환`(상태바 안내 · 목록 창의 단추)이 무엇을 적을지 보여 주고, 확인하면 설정에 적습니다. 바꾼 뒤 서버를 다시 실행하세요
-
-    ```json
-    "java.debug.settings.console": "internalConsole",
-    "java.debug.settings.vmArgs": "-Dspring.output.ansi.enabled=ALWAYS"
-    ```
-
-    둘째 줄은 디버그 콘솔에서도 로그 색이 나오게 하는 옵션입니다 (적어 둔 vmArgs 가 있으면 뒤에 이어 붙임)
-  - Java 서버가 터미널로 실행되면 한 번 물어봅니다 (`다시 묻지 않기` 가능). launch.json 에 `"console": "integratedTerminal"` 이 적혀 있으면 그 줄이 이기므로 지우거나 `internalConsole` 로 바꾸세요
-  - 디버그 콘솔은 서버에 키보드 입력을 보낼 수 없습니다 (Spring Boot 서버는 보통 상관없음). 실행 설정을 실행 때 고치는 일은 하지 않습니다
-- 터미널에 `gradlew bootRun` 을 **직접 입력**한 서버는 터미널 그대로 읽습니다 (셸 통합). 사이드바 Gradle 화면에서 눌러 실행한 것은 읽지 못하니 드래그 → `고른 로그에서 읽기`
-- 상태바 `SQL n` 은 늘 보입니다. 쿼리가 없을 때 마우스를 올리면 읽고 있는 곳(터미널 · 디버그 세션과 읽은 줄 수)과 못 읽는 까닭(셸 통합이 없는 터미널 등)이 나옵니다
+- **터미널에 남아 있는 줄만** 읽습니다. VS Code 터미널은 기본 1,000줄만 남기므로 `terminal.integrated.scrollback` 을 넉넉히(예: 20000) — 작으면 처음에 늘릴지 물어보고, 가득 차 앞쪽이 밀려났으면 목록 창 아래에 알립니다. 로그가 한꺼번에 쏟아진 작업은 끝부분의 요청만 남습니다
+- 밀려난 로그나 로그 파일에서 가져오려면: 터미널 · 편집기에서 SQL 로그를 드래그해 고르고 `SQL 로그 — 고른 로그에서 읽기` (터미널 우클릭 · 명령 팔레트, 클립보드의 로그도 됨)
+- 터미널 내용은 VS Code 에 읽는 API 가 없어 `전체 선택 → 복사 → 선택 해제` 명령으로 가져옵니다. 클립보드는 잠깐 쓰고 원래 내용으로 돌려 둡니다. Java 디버거가 만든 터미널(`Debug: 앱 이름`)처럼 셸 통합이 없는 터미널 · 명령 프롬프트(cmd)도 됩니다
+- 읽은 내용은 목록 창이 떠 있는 동안만 메모리에 둡니다
+- 0.35 ~ 0.37 에서 `디버그 콘솔로 전환` 으로 적어 둔 설정(`java.debug.settings.console: internalConsole`, vmArgs 의 색 옵션)은 이제 필요 없습니다 (로그가 많으면 디버그 콘솔이 느려지는 원인). 남아 있으면 한 번 물어보고, 확인하면 지워 터미널 실행으로 되돌립니다
 - 개수: `devBoost.dbConsole.sqlLog.maxRequests` (최근 요청 수)
 
 필요 없는 쿼리 빼기 · 필요한 것만 모으기 (수집 필터)
 - 목록 창(`Ctrl+Alt+L`) 오른쪽 아래 `수집 제외` · `포함만` 칸에서 관리합니다
-  - `수집 제외`: 이 낱말이 든 쿼리는 모으지 않음 / `포함만`: 적으면 이 낱말이 든 쿼리만 모음
-  - 걸린 낱말은 칩으로 보이고 ✕ 로 뺍니다. 빼면 그 낱말로 빠져 있던 최근 쿼리(50개까지)가 목록으로 돌아옵니다
+  - `수집 제외`: 이 낱말이 든 쿼리는 가져오지 않음 / `포함만`: 적으면 이 낱말이 든 쿼리만 가져옴
+  - 걸린 낱말은 칩으로 보이고 ✕ 로 뺍니다. 바꾸면 읽어 둔 로그를 새 필터로 다시 읽어, 빠져 있던 쿼리가 목록으로 돌아옵니다
   - 쿼리를 고르면 그 쿼리 id · 테이블이 `⊕` 로 나와 한 번에 더할 수 있고, 오른쪽 칸에 낱말을 직접 치고 Enter 로도 더합니다
   - `같은 쿼리는 최근 하나만`: 같은 쿼리 id 는 최근 한 건만
 - 낱말은 쿼리 id · mapper 이름 · SQL 글에서 찾고, 대소문자 무시 · 낱말 단위(`TB_USER` 는 `TB_USER_ROLE` 에 맞지 않음) · `*` 는 이름 글자 여럿(`TB_COMM*`)

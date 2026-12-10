@@ -41,6 +41,9 @@ button.small { padding: 1px 8px; font-size: 0.9em; font-family: var(--vscode-edi
 button.small.query::before { content: 'id '; opacity: 0.6; font-family: var(--vscode-font-family); }
 .foot .ok { color: var(--vscode-testing-iconPassed, var(--vscode-foreground)); }
 .foot .err { color: var(--vscode-errorForeground); }
+.foot .warn { border: 0; padding: 0; background: none; font: inherit; cursor: pointer; color: var(--vscode-editorWarning-foreground, var(--vscode-foreground)); }
+.foot .warn:hover { text-decoration: underline; }
+.foot .warn[hidden] { display: none; }
 #exclBtns, #inclBtns { display: inline-flex; gap: 6px; flex-wrap: wrap; }
 .rules { display: flex; flex-direction: column; gap: 4px; padding: 0 12px 8px; }
 .rule { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-height: 26px; }

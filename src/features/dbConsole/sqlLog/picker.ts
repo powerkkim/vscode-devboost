@@ -7,11 +7,11 @@ import { newNonce } from '../../../core/webview';
  *  - 요청별(기본): 왼쪽 최근 요청(GET /url · 상태 · 시간 · 쿼리 수 · N+1), 오른쪽에 그 요청의 쿼리를 돈 차례대로(+ms, 반복은 ×n 로 접음)와 고른 쿼리의 SQL.
  *    `묶음째 새 콘솔로` 는 요청의 쿼리를 차례로 한 콘솔에 넣는다 (반복은 처음 것만)
  *  - 쿼리별: 왼쪽 쿼리 목록(종류·쿼리 id·테이블·조건), 오른쪽에 고른 쿼리의 전체 SQL.
- * 창을 연 순간의 목록을 그대로 보여 준다 — 그 뒤에 들어온 쿼리는 다시 열어야 보인다 (고르는 동안 목록이 밀리지 않게).
+ * 창을 여는 순간 터미널에서 읽어 온 목록을 보여 준다 — 그 뒤에 찍힌 로그는 `새로 고침` 으로 다시 읽는다 (고르는 동안 목록이 밀리지 않게).
  * 다른 곳을 누르면 닫힌다.
  * 오른쪽 아래 수집 필터 칸에서 제외 · 포함 낱말을 보고(칩) 더하고(⊕ 고른 쿼리의 id · 테이블, 또는 직접 입력) ✕ 로 뺀다.
  * 화면 나누기: 왼쪽 목록 | 오른쪽, 요청 안 쿼리 | SQL 의 경계선을 끌어 크기를 바꾸고, 수집 필터 칸은 접어 둔다(기본). `SQL 크게` 는 오른쪽을 SQL 로 채운다.
- * 크기 · 접힘은 기억한다(globalState). `새로 고침` 은 지금 목록을 다시 받고, `비우기` 는 모은 것을 지운다 (창은 그대로).
+ * 크기 · 접힘은 기억한다(globalState). `새로 고침` 은 터미널을 다시 읽는다 (창은 그대로).
  * 필터를 바꾸면 목록을 다시 받는다 (풀린 쿼리는 돌아오고, 걸린 쿼리는 빠진다). 쿼리가 없으면 왜 없는지를 보인다.
  */
 
@@ -28,8 +28,8 @@ interface Deps {
   items: () => readonly Entry[];
   /** 지금의 최근 요청 (늦게 시작한 것부터) */
   groups: () => QueryGroup[];
-  /** 처음 고를 요청 (상태바에서 요청을 눌러 연 경우) */
-  focus?: string;
+  /** 열 때 아래에 보일 한 줄 (읽은 줄 수 · 요청 수) */
+  note?: string;
   /** N+1 로 볼 반복 횟수 */
   nPlusOne: number;
   /** 고른 쿼리를 DB 콘솔로 */
@@ -47,14 +47,18 @@ interface Deps {
   setFilter: (f: SqlLogFilter) => Promise<{ removed: number; restored: number }>;
   /** 쿼리가 없을 때 까닭 */
   diagnose: () => string[];
+  /** 읽은 곳 ("터미널 "Debug: App" 1234줄") */
+  source: () => string;
+  /** 터미널 보관 줄 수가 모자라 앞쪽 로그가 밀려났을 때의 안내 ('' 이면 없음) */
+  scrollbackNote: () => string;
+  /** 터미널 보관 줄 수 늘리기 (바꿨으면 true) */
+  moreScrollback: () => Promise<boolean>;
   /** 고른 로그에서 읽기 */
   readSelection: () => Promise<void>;
-  /** 모은 쿼리를 모두 지운다 */
-  clear: () => void;
-  /** Java 실행이 이미 디버그 콘솔로 되어 있는지 */
-  debugConsole: () => boolean;
-  /** 디버그 콘솔로 전환 */
-  useDebugConsole: () => Promise<void>;
+  /** 터미널을 다시 읽는다 (아래에 보일 한 줄) */
+  reload: () => Promise<string>;
+  /** 창이 닫힘 */
+  closed: () => void;
 }
 
 let current: vscode.WebviewPanel | undefined;
@@ -71,7 +75,8 @@ export function showSqlLogPicker(context: vscode.ExtensionContext, deps: Deps) {
   // 연 순간의 목록 (쿼리 객체는 건수·시간이 나중에 채워질 수 있어 값으로 떠 둔다)
   let snapshot: Entry[] = deps.items().map((q) => ({ ...q }));
   let groupSnap: QueryGroup[] = deps.groups().map((g) => ({ ...g, req: g.req && { ...g.req } }));
-  let focus = deps.focus;
+  /** 터미널을 다시 읽는 동안 (그 사이 포커스가 옮겨 가도 창을 닫지 않는다) */
+  let busy = false;
   const mediaRoot = vscode.Uri.joinPath(context.extensionUri, 'media', 'dbConsole', 'sqlLog');
   const panel = vscode.window.createWebviewPanel(
     'devBoost.sqlLog',
@@ -92,10 +97,10 @@ export function showSqlLogPicker(context: vscode.ExtensionContext, deps: Deps) {
       excluded: deps.excluded(),
       filter: deps.filter(),
       diagnose: deps.diagnose(),
-      debugConsole: deps.debugConsole(),
+      source: deps.source(),
+      scrollback: deps.scrollbackNote(),
       view: context.globalState.get<string>('devBoost.sqlLog.view', 'request'),
       layout: context.globalState.get<unknown>(LAYOUT_KEY, {}),
-      focus,
       groups: groupSnap.map((g) => ({
         key: g.key,
         title: groupTitle(g),
@@ -127,7 +132,7 @@ export function showSqlLogPicker(context: vscode.ExtensionContext, deps: Deps) {
     async (m: { type: string; id?: number; key?: string; view?: string; filter?: SqlLogFilter; note?: string; layout?: unknown }) => {
       const q = snapshot.find((x) => x.id === m.id);
       if (m.type === 'ready') {
-        void post();
+        void post(deps.note ?? '');
       } else if (m.type === 'close') {
         panel.dispose();
       } else if (m.type === 'copy' && q) {
@@ -144,14 +149,20 @@ export function showSqlLogPicker(context: vscode.ExtensionContext, deps: Deps) {
         }
         snapshot = deps.items().map((x) => ({ ...x }));
         groupSnap = deps.groups().map((g) => ({ ...g, req: g.req && { ...g.req } }));
-        focus = undefined;
         void post(note);
-      } else if (m.type === 'reload' || m.type === 'clear') {
-        if (m.type === 'clear') deps.clear();
+      } else if (m.type === 'reload' && !busy) {
+        busy = true;
+        let note = '';
+        try {
+          note = await deps.reload();
+        } finally {
+          busy = false;
+        }
+        if (current !== panel) return;
         snapshot = deps.items().map((x) => ({ ...x }));
         groupSnap = deps.groups().map((g) => ({ ...g, req: g.req && { ...g.req } }));
-        focus = undefined;
-        void post(m.type === 'clear' ? '목록을 비웠습니다 — 화면을 조회한 뒤 "새로 고침"' : `새로 고침 — 요청 ${groupSnap.length}`);
+        panel.reveal(undefined, false);
+        void post(note || ' ');
       } else if (m.type === 'layout' && m.layout && typeof m.layout === 'object') {
         void context.globalState.update(LAYOUT_KEY, m.layout);
       } else if (m.type === 'view' && m.view) {
@@ -162,9 +173,17 @@ export function showSqlLogPicker(context: vscode.ExtensionContext, deps: Deps) {
         sending = true;
         panel.dispose();
         await deps.sendGroup(g);
-      } else if (m.type === 'useDebugConsole') {
-        await deps.useDebugConsole();
-        void post(deps.debugConsole() ? '디버그 콘솔로 전환함 — 서버를 다시 실행하세요' : ' ');
+      } else if (m.type === 'moreScrollback') {
+        busy = true; // 확인 창이 뜨는 동안 닫히지 않게
+        let done = false;
+        try {
+          done = await deps.moreScrollback();
+        } finally {
+          busy = false;
+        }
+        if (current !== panel) return;
+        panel.reveal(undefined, false);
+        void post(done ? '터미널 보관 줄 수를 늘렸습니다 — 지금부터 찍히는 로그에 적용됩니다' : ' ');
       } else if (m.type === 'readSelection') {
         await deps.readSelection();
       } else if (m.type === 'send' && q && !sending) {
@@ -176,10 +195,13 @@ export function showSqlLogPicker(context: vscode.ExtensionContext, deps: Deps) {
     null,
     subs
   );
-  panel.onDidChangeViewState((e) => !e.webviewPanel.active && panel.dispose(), null, subs);
+  panel.onDidChangeViewState((e) => !e.webviewPanel.active && !busy && panel.dispose(), null, subs);
   panel.onDidDispose(
     () => {
-      if (current === panel) current = undefined;
+      if (current === panel) {
+        current = undefined;
+        deps.closed();
+      }
       subs.forEach((d) => d.dispose());
     },
     null,
@@ -204,8 +226,7 @@ export function showSqlLogPicker(context: vscode.ExtensionContext, deps: Deps) {
       <span class="seg" role="tablist"><button id="vReq" role="tab" title="요청 단위로 (Ctrl+1)">요청별</button><button id="vQuery" role="tab" title="쿼리 단위로 (Ctrl+2)">쿼리별</button></span>
       <input id="filter" type="text" placeholder="URL · 테이블 · 이름 · 값으로 찾기 (띄어 쓰면 모두 포함)" spellcheck="false" autocomplete="off">
       <span class="count" id="count"></span>
-      <button id="reload" title="지금까지 모인 목록으로 다시 그리기 (창을 닫았다 열지 않아도 됨)">새로 고침</button>
-      <button id="clear" title="모은 쿼리를 모두 지우기 — 비운 뒤 화면에 들어가 그 화면의 쿼리만 모을 때 (Ctrl+Alt+Shift+L)">비우기</button>
+      <button id="reload" title="터미널을 다시 읽기 — 화면을 조회한 뒤 누르면 방금 돈 쿼리가 보입니다 (F5)">새로 고침</button>
     </div>
     <div class="main" id="main">
       <div id="list"></div>
@@ -222,8 +243,8 @@ export function showSqlLogPicker(context: vscode.ExtensionContext, deps: Deps) {
           <span class="sp"></span>
           <button id="max" title="쿼리 목록 · 수집 필터를 가리고 SQL 을 크게 (다시 누르면 돌아옴)">SQL 크게</button>
         </div>
-        <div class="rulesHead"><button id="rulesToggle" title="모을 때 거르는 필터 (제외 · 포함) 펴기 · 접기">▸ 수집 필터</button><span id="rulesSum"></span><span class="sp"></span><span id="filtered"></span></div>
-        <div class="rules" id="rules" title="모을 때 거르는 필터 — 쿼리 id · mapper 이름 · SQL 글에서 낱말 단위로 찾음 (대소문자 무시, * 는 이름 글자 여럿)">
+        <div class="rulesHead"><button id="rulesToggle" title="가져올 때 거르는 필터 (제외 · 포함) 펴기 · 접기">▸ 수집 필터</button><span id="rulesSum"></span><span class="sp"></span><span id="filtered"></span></div>
+        <div class="rules" id="rules" title="가져올 때 거르는 필터 — 쿼리 id · mapper 이름 · SQL 글에서 낱말 단위로 찾음 (대소문자 무시, * 는 이름 글자 여럿)">
           <div class="rule"><span class="lbl">수집 제외</span><span class="words"><span class="chips" id="exChips"></span><span class="sugg" id="exSugg"></span></span><input id="exAdd" type="text" placeholder="+ 낱말 (Enter)" spellcheck="false" autocomplete="off"></div>
           <div class="rule"><span class="lbl">포함만</span><span class="words"><span class="chips" id="inChips"></span><span class="sugg" id="inSugg"></span></span><input id="inAdd" type="text" placeholder="+ 낱말 (비우면 모두)" spellcheck="false" autocomplete="off"></div>
           <div class="rule"><label class="latest"><input type="checkbox" id="latestOnly"> 같은 쿼리는 최근 하나만</label></div>
@@ -236,6 +257,7 @@ export function showSqlLogPicker(context: vscode.ExtensionContext, deps: Deps) {
       <span><kbd>Ctrl+C</kbd> 복사</span>
       <span><kbd>Esc</kbd> 닫기</span>
       <span class="sp"></span>
+      <button id="more" class="warn" hidden title="terminal.integrated.scrollback 을 늘려 더 많은 로그가 터미널에 남게 합니다 (무엇을 적을지 보여 주고 확인받음)"></button>
       <span id="note"></span>
       <span id="opened"></span>
     </div>

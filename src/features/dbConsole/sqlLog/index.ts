@@ -1,29 +1,34 @@
 import * as vscode from 'vscode';
 import { Feature } from '../../../core/feature';
-import { LogReader, LoggedQuery, QueryFilter, QueryGroup, QueryRing, consoleText, groupConsoleText, groupInfo, groupTitle, queryTitle, repeats } from './parse';
+import { LoggedQuery, QueryFilter, QueryGroup, QueryRing, consoleText, groupConsoleText, parseLog } from './parse';
 import { closeSqlLogPicker, showSqlLogPicker } from './picker';
-import { javaOutputPlace, withColorArg } from './launch';
 
 /**
- * SQL 로그: 터미널에서 돌린 서버(gradlew bootRun, mvn spring-boot:run …)의 로그(MyBatis·log4jdbc·SQL 로 시작하는 로그)에서
- * 쿼리를 골라 값까지 채워 두고, 고르면 DB 콘솔(그 연결의 로그용 콘솔 하나)에 옮긴다 (실행은 하지 않는다).
+ * SQL 로그: 터미널에 찍힌 서버 로그(MyBatis · log4jdbc · SQL 로 시작하는 로그)에서 쿼리를 골라 값까지 채우고,
+ * 고르면 DB 콘솔(그 연결의 로그용 콘솔 하나)에 옮긴다 (실행은 하지 않는다).
+ *
+ * 서버가 도는 동안에는 아무것도 하지 않는다 — 로그를 엿보거나 쌓아 두지 않는다 (로그가 쏟아져도 부하 0).
+ * 터미널 우클릭 `SQL 로그 — 이 터미널에서 가져오기` · `Ctrl+Alt+L` · 상태바 `SQL 로그` 를 누른 그 순간에
+ * 터미널에 남아 있는 글을 읽어 파싱하고 목록 창을 연다. 서버를 어떻게 띄웠든(F5 · Run · mvn · gradle · 먼저 떠 있던 서버) 같다.
+ *  - 터미널 내용은 VS Code 에 읽는 API 가 없어 `전체 선택 → 복사 → 선택 해제` 명령으로 가져온다 (클립보드는 잠깐 쓰고 원래대로)
+ *  - 터미널에 남은 줄만 읽는다 → terminal.integrated.scrollback(기본 1000줄)이 작으면 늘리라고 알린다
  *  - 요청 단위로 묶는다: 요청 시작 · 끝 줄([REQ] · [RES], DispatcherServlet)이 있으면 그 사이 같은 스레드의 쿼리, 없으면 스레드 · 2초.
  *    최근 요청 maxRequests 개, 요청마다 쿼리 50개까지. 한 요청에서 값만 다른 같은 쿼리가 nPlusOne 번 넘게 돌면 N+1 로 표시
- *  - 상태바 `SQL 요청 n`: 마우스를 올리면 최근 요청 목록, 누르면 고르는 창 (요청별 · 쿼리별 + 전체 SQL 미리보기)
- *  - 명령 `SQL 로그: 최근 쿼리를 DB 콘솔로`
- * 읽는 곳: 터미널 명령(VS Code 의 셸 통합 — 기능이 켜진 뒤에 시작한 명령부터), Run · Debug 의 디버그 콘솔 출력
- * (Java 디버거는 기본으로 자기 터미널에 띄워 읽을 수 없다 → `디버그 콘솔로 전환` 이 사용자 설정 java.debug.settings.console 을 바꾼다),
- * 그리고 사용자가 고른 로그(`SQL 로그: 고른 로그에서 읽기` — 이미 떠 있는 서버의 로그). 쿼리는 메모리에만 둔다.
- * 상태바는 늘 보이고, 쿼리가 없으면 왜 없는지(읽는 곳 · 셸 통합이 없는 터미널 · 읽은 줄 수)를 알려 준다.
- * 수집 필터(include · exclude 낱말, 같은 쿼리 id 는 최신 하나만)는 모을 때 걸러, 필요 없는 공통 쿼리가 자리를 차지하지 않게 한다.
+ *  - 수집 필터(include · exclude 낱말, 같은 쿼리 id 는 최신 하나만)는 파싱할 때 건다
+ *  - `고른 로그에서 읽기`: 터미널 · 편집기에서 드래그한 글이나 클립보드(로그 파일의 일부 등)에서 읽는다
+ * 읽은 글과 쿼리는 목록 창이 떠 있는 동안만 메모리에 둔다.
  */
 
 
 /** 목록을 여는 기본 단축키 (package.json 의 keybindings 와 같게). 사용자가 바꾼 키는 확장에서 읽을 수 없다 */
 const PICK_KEY = process.platform === 'darwin' ? 'Cmd+Alt+L' : 'Ctrl+Alt+L';
 
-/** 로그가 이만큼 멈추면 붙잡아 둔 마지막 줄을 처리하고 화면을 맞춘다 */
-const IDLE_MS = 300;
+/** 터미널에 남기는 줄 수가 이보다 적으면 늘리라고 권한다 · 권하는 값 */
+const SCROLLBACK_MIN = 10_000;
+const SCROLLBACK_WANT = 20_000;
+
+/** 0.35.0 ~ 0.37.x 의 `디버그 콘솔로 전환` 이 java.debug.settings.vmArgs 에 적어 둔 색 옵션 */
+const COLOR_ARG = '-Dspring.output.ansi.enabled=ALWAYS';
 
 function cfg() {
   return vscode.workspace.getConfiguration('devBoost.dbConsole.sqlLog');
@@ -35,9 +40,6 @@ const FILTER_SETTINGS = ['include', 'exclude', 'latestOnly'].map((k) => `devBoos
 const maxRequests = () => Math.min(30, Math.max(1, Math.floor(cfg().get<number>('maxRequests', 10) || 10)));
 /** N+1 로 볼 반복 횟수 */
 const nPlusOne = () => Math.max(2, Math.floor(cfg().get<number>('nPlusOne', 5) || 5));
-
-/** 상태바 · 마크다운에 넣을 글 (링크 · 꾸밈 글자를 글자 그대로) */
-const md = (t: string) => t.replace(/[[\]\\*_`]/g, '\\$&');
 
 function readFilter(): QueryFilter {
   return new QueryFilter(cfg().get<string[]>('include', []), cfg().get<string[]>('exclude', []));
@@ -56,159 +58,167 @@ function whenText(x: { at?: number; time: number }): string {
   return `${two(Math.floor(sec / 3600) % 24)}:${two(Math.floor(sec / 60) % 60)}:${two(sec % 60)}`;
 }
 
-/** 목록 한 줄에 보일 SQL (한 줄로, 길면 자름) */
-function oneLine(sql: string, max: number): string {
-  const s = sql.replace(/\s+/g, ' ').trim();
-  return s.length > max ? s.slice(0, max - 1) + '…' : s;
-}
-
 export const sqlLog: Feature = {
   id: 'dbConsole.sqlLog',
   name: 'SQL 로그',
   switches: ['dbConsole.enabled', 'dbConsole.sqlLog.enabled'],
   start(context) {
-    const ring = new QueryRing(maxRequests(), readFilter(), cfg().get<boolean>('latestOnly', false));
+    /** 마지막으로 읽은 결과 (목록 창이 닫히면 비운다) */
+    let ring = new QueryRing(maxRequests(), readFilter(), cfg().get<boolean>('latestOnly', false));
+    /** 마지막으로 읽은 글과 읽은 곳 — 수집 필터를 바꾸면 이 글을 다시 파싱한다 */
+    let last: { text: string; from: string; lines: number; terminal?: vscode.Terminal } | undefined;
+    let disposed = false;
+
     const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 90);
     status.command = 'devBoost.sqlLog.pick';
     status.name = 'DevBoost SQL 로그';
-    let disposed = false;
+    status.text = '$(database) SQL 로그';
+    const tip = new vscode.MarkdownString(undefined, true);
+    tip.isTrusted = { enabledCommands: ['devBoost.sqlLog.readSelection', 'devBoost.sqlLog.pick'] };
+    tip.appendMarkdown(
+      `**SQL 로그** — 터미널에 찍힌 서버 로그에서 쿼리를 가져옵니다\n\n\`${PICK_KEY}\` · 여기 · 터미널 우클릭 → 지금 터미널에 남아 있는 로그를 읽어 목록 창을 엽니다 (서버가 도는 동안에는 아무것도 하지 않습니다)\n\n[$(selection) 고른 로그에서 읽기](command:devBoost.sqlLog.readSelection)`
+    );
+    status.tooltip = tip;
+    status.show();
 
-    /** Java 실행의 기본 출력 곳 (사용자 · 작업 영역 설정) */
-    const javaConsole = () => vscode.workspace.getConfiguration('java.debug.settings').get<string>('console', 'integratedTerminal');
-    const debugConsoleSet = () => javaConsole() === 'internalConsole';
+    const scrollback = () => Math.max(0, Math.floor(vscode.workspace.getConfiguration('terminal.integrated').get<number>('scrollback', 1000) || 0));
+
+    /** 글을 파싱해 결과(ring)를 바꾼다 */
+    const parse = (text: string, from: string, terminal?: vscode.Terminal) => {
+      const r = parseLog(text, {
+        max: maxRequests(),
+        filter: readFilter(),
+        latestOnly: cfg().get<boolean>('latestOnly', false),
+        reader: {
+          auto: cfg().get<boolean>('autoDetect', true),
+          keywords: cfg().get<string[]>('loggers', []),
+          requestStart: cfg().get<string[]>('requestStart', ['[REQ]']),
+          requestEnd: cfg().get<string[]>('requestEnd', ['[RES]']),
+        },
+      });
+      ring = r.ring;
+      last = { text, from, lines: r.lines, terminal };
+      return r;
+    };
 
     /**
-     * 디버그 콘솔로 전환: 설정에 java.debug.settings.console = internalConsole 과, 로그 색이 유지되게
-     * java.debug.settings.vmArgs 에 색 옵션을 적는다 (적어 둔 vmArgs 는 그대로 두고 뒤에 잇는다).
-     * 실행 설정을 실행 때 몰래 고치지 않고 보이는 설정에 적는다 — 무엇을 적을지 먼저 보여 주고 확인받는다.
-     * 작업 영역에 그 설정을 적어 두었으면 그곳을(그래야 먹는다), 아니면 사용자 설정을 바꾼다
+     * 터미널 하나에 남아 있는 글을 모두 가져온다. VS Code 에는 터미널 내용을 읽는 API 가 없어
+     * 그 터미널을 고른 뒤 `전체 선택 → 복사 → 선택 해제` 명령을 대신 누른다. 클립보드는 원래 내용으로 돌려 둔다.
+     * (Java 디버거가 만든 터미널처럼 셸 통합이 없는 터미널도 된다)
      */
-    const useDebugConsole = async () => {
-      const c = vscode.workspace.getConfiguration('java.debug.settings');
-      const target = (key: string) => (c.inspect(key)?.workspaceValue !== undefined ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global);
-      const whereOf = (key: string) => (target(key) === vscode.ConfigurationTarget.Workspace ? '작업 영역 설정' : '사용자 설정');
-      const vmArgs = withColorArg(c.get<string>('vmArgs', ''));
-      const lines = [
-        ...(debugConsoleSet() ? [] : [`"java.debug.settings.console": "internalConsole"  (${whereOf('console')})`]),
-        ...(vmArgs === undefined ? [] : [`"java.debug.settings.vmArgs": "${vmArgs}"  (${whereOf('vmArgs')} — 디버그 콘솔에서도 로그 색 유지)`]),
-      ];
-      if (!lines.length) {
-        void vscode.window.showInformationMessage('이미 디버그 콘솔로 실행하게 설정되어 있습니다. 서버를 다시 실행하면 SQL 이 모입니다 (launch.json 에 console 이 적혀 있으면 그 줄이 이깁니다).');
-        return;
-      }
-      const ok = await vscode.window.showInformationMessage(
-        'Run · Debug 로 띄우는 Java 서버의 로그를 디버그 콘솔로 보내 SQL 을 모읍니다.',
-        { modal: true, detail: `설정에 다음을 적습니다:\n\n${lines.join('\n')}\n\n로그는 터미널 대신 디버그 콘솔에 나오고, 서버에 키보드 입력은 보낼 수 없게 됩니다. 설정에서 지우면 원래대로 돌아갑니다.` },
-        '설정에 적기'
-      );
-      if (ok !== '설정에 적기') return;
+    const readTerminal = async (terminal: vscode.Terminal): Promise<string> => {
+      const before = await vscode.env.clipboard.readText();
+      let text = '';
       try {
-        if (!debugConsoleSet()) await c.update('console', 'internalConsole', target('console'));
-        if (vmArgs !== undefined) await c.update('vmArgs', vmArgs, target('vmArgs'));
-      } catch (e) {
-        void vscode.window.showWarningMessage(`설정을 바꾸지 못했습니다: ${e instanceof Error ? e.message : String(e)}. settings.json 에 직접 넣어 주세요: ${lines.join(', ')}`);
-        return;
+        terminal.show(true); // 명령은 "지금 터미널"에 듣는다
+        await vscode.env.clipboard.writeText('');
+        await vscode.commands.executeCommand('workbench.action.terminal.selectAll');
+        await vscode.commands.executeCommand('workbench.action.terminal.copySelection');
+        text = await vscode.env.clipboard.readText();
+      } catch {
+        // 터미널이 방금 닫혔거나 명령이 없는 환경
+      } finally {
+        try {
+          await vscode.commands.executeCommand('workbench.action.terminal.clearSelection');
+        } catch {
+          // 선택 표시만 남는다
+        }
+        await vscode.env.clipboard.writeText(before);
       }
-      refresh();
-      const a = await vscode.window.showInformationMessage('설정에 적었습니다. 서버를 다시 실행하면 로그가 디버그 콘솔에 나오고 SQL 이 모입니다.', '설정 보기');
-      if (a) void vscode.commands.executeCommand('workbench.action.openSettings', 'java.debug.settings');
+      return text;
     };
 
-    /** 이번 VS Code 에서 이미 물었는지 (실행할 때마다 묻지 않게) */
-    let asked = false;
-    const ASK_KEY = 'devBoost.sqlLog.askDebugConsole';
-
-    /** Java 서버가 터미널로 실행되면 SQL 을 모을 수 없다 → 한 번 알린다 */
-    const onJavaStart = async (session: vscode.DebugSession) => {
-      const c = session.configuration;
-      if (session.type !== 'java' || c.request !== 'launch') return;
-      const { place, explicit } = javaOutputPlace(c.console, javaConsole());
-      if (place === 'debugConsole') return;
-      refresh();
-      if (explicit && debugConsoleSet()) {
-        // 사용자 설정은 디버그 콘솔인데 실행 설정(launch.json)이 터미널을 적어 둠
-        const a = await vscode.window.showInformationMessage(
-          `"${session.name}" 은 실행 설정(launch.json)에 console: "${c.console}" 이 적혀 있어 SQL 로그를 모을 수 없습니다. launch.json 에서 그 줄을 지우거나 "internalConsole" 로 바꾸세요.`,
-          'launch.json 열기'
-        );
-        if (a) void vscode.commands.executeCommand('workbench.action.debug.configure');
-        return;
-      }
-      if (asked || context.globalState.get<boolean>(ASK_KEY) === false) return;
-      asked = true;
-      const a = await vscode.window.showInformationMessage(
-        `"${session.name}" 이 터미널로 실행되어 SQL 로그를 모을 수 없습니다. Java 실행을 디버그 콘솔로 바꿀까요? (로그는 디버그 콘솔에 나오고, 서버에 키보드 입력은 보낼 수 없게 됩니다)`,
-        '디버그 콘솔로 전환',
-        '다시 묻지 않기'
-      );
-      if (a === '디버그 콘솔로 전환') await useDebugConsole();
-      else if (a === '다시 묻지 않기') await context.globalState.update(ASK_KEY, false);
-    };
-
-    /** 지금 읽고 있는 곳 (터미널 명령 · 디버그 세션) → 읽은 줄 수 */
-    const sources = new Map<object, { label: string; lines: number }>();
-    /** 지금까지 읽은 줄 수 · 찾은 쿼리 수 (끝난 것 포함) */
-    let linesRead = 0;
-    let found = 0;
-
-    /** 쿼리가 없을 때 까닭과 할 일 (상태바 · 목록 열기에서 같이 쓴다) */
+    /** 쿼리가 없을 때 까닭과 할 일, 그리고 터미널 보관 줄 수가 모자랄 때의 안내 (목록 창에 보인다) */
     const diagnose = (): string[] => {
       const out: string[] = [];
-      const reading = [...sources.values()];
-      if (reading.length) {
-        out.push(`읽는 중: ${reading.map((r) => `${r.label} (${r.lines}줄)`).join(', ')}`);
-        if (!ring.items().length && !ring.excluded) {
-          out.push(
-            found
-              ? '목록을 비웠습니다. 화면을 조회하면 다시 모입니다.'
-              : linesRead
-              ? '로그는 읽고 있지만 SQL 로그를 아직 찾지 못했습니다. 화면을 한 번 조회해 보고, 그래도 없으면 설정 loggers 에 SQL 로그 줄의 로거 이름을 적어 주세요.'
-              : '아직 출력이 없습니다. 화면을 한 번 조회해 보세요.'
-          );
-        }
-      } else {
-        out.push('읽고 있는 터미널 명령 · 디버그 세션이 없습니다. 이 기능이 켜지기 전에 띄운 서버는 읽지 못합니다 — 서버를 VS Code 터미널에서 다시 띄우거나, 터미널에서 로그를 드래그하고 우클릭 → "SQL 로그 — 고른 로그에서 읽기".');
-      }
-      const noShell = vscode.window.terminals.filter((t) => 'shellIntegration' in t && !t.shellIntegration).map((t) => t.name);
-      const debugTerms = noShell.filter((n) => /^(Run|Debug): /.test(n));
-      const plainTerms = noShell.filter((n) => !/^(Run|Debug): /.test(n));
-      if (debugTerms.length) {
+      const n = ring.items().length;
+      if (!last) {
         out.push(
-          debugConsoleSet()
-            ? `Java 디버거가 만든 터미널(${debugTerms.join(', ')})은 읽지 못합니다. 출력이 디버그 콘솔로 바뀌어 있으니 서버를 멈추고 다시 실행하세요 (launch.json 에 console 이 적혀 있으면 그 줄을 지우세요).`
-            : `Java 디버거가 만든 터미널(${debugTerms.join(', ')})은 읽지 못합니다. "디버그 콘솔로 전환" 후 서버를 다시 실행하세요.`
+          vscode.window.terminals.length
+            ? '읽을 터미널을 고르지 못했습니다. 서버 로그가 나오는 터미널을 한 번 누른 뒤 다시 여세요 (터미널 우클릭 → "SQL 로그 — 이 터미널에서 가져오기").'
+            : '열린 터미널이 없습니다. 서버를 VS Code 에서 띄운 뒤(F5 · Run · mvn spring-boot:run · gradlew bootRun) 다시 여세요. 로그 파일에서 가져오려면 편집기에서 로그를 드래그하고 "고른 로그에서 읽기".'
         );
+        return out;
       }
-      if (plainTerms.length) out.push(`셸 통합이 없는 터미널(읽지 못함): ${plainTerms.join(', ')} — 명령 프롬프트(cmd)이거나 셸 통합이 꺼진 터미널입니다. PowerShell · Git Bash 터미널에서 띄워 주세요.`);
-      if (typeof vscode.window.onDidStartTerminalShellExecution !== 'function') out.push('이 VS Code 는 터미널 출력을 읽지 못합니다 (1.93 이상 필요). 고른 로그에서 읽기는 됩니다.');
+      if (!n) {
+        if (ring.excluded) out.push(`${last.from} ${last.lines}줄에서 찾은 쿼리 ${ring.excluded}개가 모두 수집 필터에 걸렸습니다. 아래 수집 필터를 확인하세요.`);
+        else if (!last.lines) out.push(`${last.from}에서 글을 가져오지 못했습니다. 터미널을 한 번 누른 뒤 다시 해 보세요.`);
+        else {
+          out.push(`${last.from} ${last.lines}줄을 읽었지만 SQL 로그를 찾지 못했습니다.`);
+          if (last.terminal && vscode.window.terminals.length > 1) out.push('서버 로그가 나오는 터미널이 맞는지 확인하세요 — 그 터미널을 누르고 "새로 고침", 또는 터미널 우클릭 → "SQL 로그 — 이 터미널에서 가져오기".');
+          out.push('화면을 한 번 조회한 뒤 "새로 고침" 해 보고, 그래도 없으면 설정 loggers 에 SQL 로그 줄의 로거 이름을 적어 주세요.');
+        }
+      }
       return out;
     };
 
-    const refresh = () => {
-      const groups = ring.groups();
-      const queries = ring.items().length;
-      status.text = groups.length ? `$(database) SQL 요청 ${groups.length} · 쿼리 ${queries}` : '$(database) SQL 0';
-      const tip = new vscode.MarkdownString(undefined, true);
-      tip.isTrusted = { enabledCommands: ['devBoost.sqlLog.readSelection', 'devBoost.sqlLog.pick', 'devBoost.sqlLog.useDebugConsole', 'devBoost.sqlLog.clear'] };
-      if (!groups.length) {
-        tip.appendMarkdown('**SQL 로그** — 모은 쿼리가 없습니다\n\n');
-        for (const line of diagnose()) tip.appendMarkdown(`- ${md(line)}\n`);
-        tip.appendMarkdown(
-          `\n${debugConsoleSet() ? '' : '[$(debug-console) 디버그 콘솔로 전환](command:devBoost.sqlLog.useDebugConsole) · '}[$(selection) 고른 로그에서 읽기](command:devBoost.sqlLog.readSelection) · [$(filter) 수집 필터](command:devBoost.sqlLog.pick)\n\n`
-        );
+    /** 터미널에 남기는 줄 수가 작아 앞쪽 로그가 밀려났을 때의 한 줄 안내 ('' 이면 넉넉함) */
+    const scrollbackNote = (): string => {
+      const keep = scrollback();
+      if (!last?.terminal || keep >= SCROLLBACK_MIN || last.lines < keep * 0.9) return '';
+      return `터미널이 ${keep}줄까지만 남기고 있어 앞쪽 로그는 사라졌습니다`;
+    };
+
+    /** terminal.integrated.scrollback 을 늘린다 — 무엇을 적을지 보여 주고 확인받는다. 바꿨으면 true */
+    const moreScrollback = async (): Promise<boolean> => {
+      const c = vscode.workspace.getConfiguration('terminal.integrated');
+      const where = c.inspect('scrollback')?.workspaceValue !== undefined ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
+      const ok = await vscode.window.showInformationMessage(
+        '터미널에 남기는 줄 수를 늘립니다.',
+        {
+          modal: true,
+          detail: `설정에 다음을 적습니다:\n\n"terminal.integrated.scrollback": ${SCROLLBACK_WANT}  (${where === vscode.ConfigurationTarget.Workspace ? '작업 영역 설정' : '사용자 설정'}, 지금 ${scrollback()})\n\nSQL 로그는 터미널에 남아 있는 줄에서만 쿼리를 가져옵니다. 줄 수가 많을수록 터미널이 메모리를 더 씁니다. 이미 밀려난 로그는 돌아오지 않고, 지금부터 찍히는 로그에 적용됩니다.`,
+        },
+        '설정에 적기'
+      );
+      if (ok !== '설정에 적기') return false;
+      try {
+        await c.update('scrollback', SCROLLBACK_WANT, where);
+        return true;
+      } catch (e) {
+        void vscode.window.showWarningMessage(`설정을 바꾸지 못했습니다: ${e instanceof Error ? e.message : String(e)}. settings.json 에 직접 넣어 주세요: "terminal.integrated.scrollback": ${SCROLLBACK_WANT}`);
+        return false;
       }
-      if (ring.excluded) tip.appendMarkdown(`[$(filter) 수집 필터로 빠진 쿼리 ${ring.excluded}개](command:devBoost.sqlLog.pick) — 목록 창에서 필터를 풀면 돌아옵니다\n\n`);
-      if (groups.length) tip.appendMarkdown('**최근 요청** — 누르면 목록 창에서 그 요청을 엽니다\n\n');
-      for (const g of groups) {
-        const arg = encodeURIComponent(JSON.stringify([g.key]));
-        const n1 = repeats(g.queries, nPlusOne())[0];
-        const when = whenText(g.req ?? g.queries[0]);
-        tip.appendMarkdown(`[$(arrow-right) ${md(`${when} ${groupTitle(g)} · ${groupInfo(g)}`)}](command:devBoost.sqlLog.pick?${arg})${n1 ? ` $(warning) **N+1 ×${n1.count}**` : ''}  \n`);
-        tip.appendMarkdown(`\`${oneLine(g.queries.map((q) => queryTitle(q)).filter((t, i, all) => all.indexOf(t) === i).join(', '), 90).replace(/`/g, "'")}\`\n\n`);
+    };
+
+    /**
+     * 0.35.0 ~ 0.37.x 에서 SQL 을 모으려고 Java 실행을 디버그 콘솔로 바꿔 두었으면 이제 필요 없다 (로그가 많으면 디버그 콘솔이 느리다).
+     * 무엇을 지울지 보여 주고 확인받아 되돌린다. 한 번만 묻는다
+     */
+    const RESTORE_KEY = 'devBoost.sqlLog.askRestoreTerminal';
+    const offerRestoreTerminal = async () => {
+      if (context.globalState.get<boolean>(RESTORE_KEY) === false) return;
+      const c = vscode.workspace.getConfiguration('java.debug.settings');
+      const target = (key: string) => (c.inspect(key)?.workspaceValue !== undefined ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global);
+      const set = (key: string) => {
+        const i = c.inspect<string>(key);
+        return i?.workspaceValue ?? i?.globalValue;
+      };
+      const consoleSet = set('console') === 'internalConsole';
+      const vmArgs = set('vmArgs');
+      const colorSet = typeof vmArgs === 'string' && vmArgs.includes(COLOR_ARG);
+      if (!consoleSet) return;
+      const a = await vscode.window.showInformationMessage(
+        'SQL 로그가 이제 터미널에서 바로 읽습니다. 전에 바꿔 둔 "Java 실행을 디버그 콘솔로" 설정은 필요 없고, 로그가 많을 때 느려지는 원인이 됩니다. 터미널 실행으로 되돌릴까요?',
+        '되돌리기',
+        '그대로 두기'
+      );
+      if (a === '그대로 두기') await context.globalState.update(RESTORE_KEY, false);
+      if (a !== '되돌리기') return;
+      const lines = ['"java.debug.settings.console": "internalConsole"  → 지움 (Java 기본값인 터미널로)', ...(colorSet ? [`"java.debug.settings.vmArgs" 에서 ${COLOR_ARG}  → 뺌 (터미널에서는 색이 원래 나옴)`] : [])];
+      const ok = await vscode.window.showInformationMessage('Java 실행을 터미널로 되돌립니다.', { modal: true, detail: `설정에서 다음을 지웁니다:\n\n${lines.join('\n')}\n\n서버를 다시 실행하면 로그가 터미널에 나옵니다. launch.json 에 console 을 직접 적어 두었으면 그 줄이 이깁니다.` }, '설정에서 지우기');
+      if (ok !== '설정에서 지우기') return;
+      try {
+        await c.update('console', undefined, target('console'));
+        if (colorSet) {
+          const rest = (vmArgs as string).replace(COLOR_ARG, '').replace(/\s+/g, ' ').trim();
+          await c.update('vmArgs', rest || undefined, target('vmArgs'));
+        }
+        await context.globalState.update(RESTORE_KEY, false);
+        void vscode.window.showInformationMessage('되돌렸습니다. 서버를 다시 실행하면 로그가 터미널에 나옵니다.');
+      } catch (e) {
+        void vscode.window.showWarningMessage(`설정을 바꾸지 못했습니다: ${e instanceof Error ? e.message : String(e)}. settings.json 에서 java.debug.settings.console 줄을 지워 주세요.`);
       }
-      if (groups.length) tip.appendMarkdown(`---\n\n\`${PICK_KEY}\` 또는 여기를 눌러 전체 SQL 을 보며 고르기 · [$(clear-all) 비우기](command:devBoost.sqlLog.clear)`);
-      status.tooltip = tip;
-      status.show();
     };
 
     /** 고른 쿼리를 로그용 DB 콘솔에 넣는다 (실행은 하지 않는다). DB 콘솔을 꺼 뒀으면 클립보드로 */
@@ -239,22 +249,28 @@ export const sqlLog: Feature = {
       }
     };
 
-    /** 모은 쿼리를 모두 지운다 (수집은 계속 — 비운 뒤 들어간 화면의 쿼리만 보려고) */
-    const clear = () => {
-      ring.clear();
-      refresh();
-    };
-
     /** 지금 수집 필터 */
     const currentFilter = () => ({ include: cfg().get<string[]>('include', []), exclude: cfg().get<string[]>('exclude', []), latestOnly: cfg().get<boolean>('latestOnly', false) });
 
-    /** 고르는 창을 연다 — 연 순간의 목록 그대로 (그 뒤 들어온 쿼리는 다시 열면 보인다). 쿼리가 없어도 열어 까닭과 필터를 보인다 */
-    const pick = (focus?: string) => {
+    /** 한 번만 묻는다: 터미널 보관 줄 수가 작으면 늘릴지 */
+    const SCROLL_KEY = 'devBoost.sqlLog.askScrollback';
+    const offerScrollback = async () => {
+      if (scrollback() >= SCROLLBACK_MIN || context.globalState.get<boolean>(SCROLL_KEY) === false) return;
+      await context.globalState.update(SCROLL_KEY, false);
+      const a = await vscode.window.showInformationMessage(
+        `SQL 로그는 터미널에 남아 있는 줄에서 쿼리를 가져옵니다. 지금은 ${scrollback()}줄까지만 남아 로그가 많으면 앞쪽 쿼리가 사라집니다. ${SCROLLBACK_WANT}줄로 늘릴까요?`,
+        '늘리기'
+      );
+      if (a === '늘리기') await moreScrollback();
+    };
+
+    /** 목록 창을 연다 (지금 결과로) */
+    const open = (note = '') => {
       showSqlLogPicker(context, {
         items: () => ring.items(),
         groups: () => ring.groups(),
-        focus: typeof focus === 'string' ? focus : undefined,
         nPlusOne: nPlusOne(),
+        note,
         send,
         sendGroup,
         timeText,
@@ -262,115 +278,85 @@ export const sqlLog: Feature = {
         excluded: () => ring.excluded,
         filter: currentFilter,
         setFilter,
-        diagnose: () => (ring.items().length ? [] : diagnose()),
-        debugConsole: debugConsoleSet,
-        useDebugConsole,
+        diagnose,
+        source: () => (last ? `${last.from} ${last.lines}줄` : ''),
+        scrollbackNote,
+        moreScrollback,
         readSelection: () => readSelection(),
-        clear,
+        reload,
+        closed: () => {
+          // 읽은 글은 창이 떠 있는 동안만 (필터를 바꿔 다시 파싱하려고) 들고 있는다
+          if (last) last.text = '';
+        },
       });
     };
 
+    /** 터미널 하나를 읽어 파싱한다. 돌려주는 것: 목록 창 아래에 보일 한 줄 */
+    const load = async (terminal: vscode.Terminal | undefined): Promise<string> => {
+      if (!terminal) {
+        last = undefined;
+        ring = new QueryRing(maxRequests(), readFilter(), cfg().get<boolean>('latestOnly', false));
+        return '';
+      }
+      const text = await readTerminal(terminal);
+      if (disposed) return '';
+      const r = parse(text, `터미널 "${terminal.name}"`, terminal);
+      return `${r.lines}줄에서 요청 ${ring.groups().length} · 쿼리 ${ring.items().length}`;
+    };
+
     /**
-     * 수집 필터를 바꾼다: 바뀐 설정만 적어 둔 곳(작업 영역에 적어 뒀으면 그곳, 아니면 사용자)에 쓰고, 모인 목록에 바로 적용한다.
-     * 걸려 있던 최근 쿼리는 풀리면 목록으로 돌아온다
+     * 터미널에서 가져와 목록 창을 연다 — 우클릭한 터미널(= 지금 터미널), 단축키 · 상태바로는 마지막으로 쓴 터미널.
+     * 쿼리가 없어도 창을 열어 까닭을 보인다
+     */
+    const pick = async () => {
+      const note = await load(vscode.window.activeTerminal);
+      if (disposed) return;
+      open(note);
+      void offerScrollback();
+    };
+
+    /** 목록 창의 `새로 고침`: 같은 터미널(닫혔으면 지금 터미널)을 다시 읽는다. 고른 글에서 읽은 목록이면 터미널로 바꿔 읽는다 */
+    const reload = async (): Promise<string> => {
+      const t = last?.terminal && vscode.window.terminals.includes(last.terminal) ? last.terminal : vscode.window.activeTerminal;
+      const note = await load(t);
+      return note ? `새로 고침 — ${note}` : '읽을 터미널이 없습니다';
+    };
+
+    /**
+     * 수집 필터를 바꾼다: 바뀐 설정만 적어 둔 곳(작업 영역에 적어 뒀으면 그곳, 아니면 사용자)에 쓰고, 읽어 둔 글을 새 필터로 다시 파싱한다.
+     * 돌려주는 것: 목록에서 빠진 수 · 돌아온 수
      */
     const setFilter = async (next: { include: string[]; exclude: string[]; latestOnly: boolean }) => {
       const clean = (list: string[]) => [...new Map(list.map((w) => w.trim()).filter(Boolean).map((w) => [w.toLowerCase(), w])).values()];
       const want = { include: clean(next.include), exclude: clean(next.exclude), latestOnly: !!next.latestOnly };
-      const result = ring.setFilter(new QueryFilter(want.include, want.exclude), want.latestOnly);
-      refresh();
       const now = currentFilter();
       for (const key of ['include', 'exclude', 'latestOnly'] as const) {
         if (JSON.stringify(now[key]) === JSON.stringify(want[key])) continue;
         const where = cfg().inspect(key)?.workspaceValue !== undefined ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
         await cfg().update(key, want[key], where);
       }
-      return result;
-    };
-
-    const newReader = () =>
-      new LogReader(Date.now, {
-        auto: cfg().get<boolean>('autoDetect', true),
-        keywords: cfg().get<string[]>('loggers', []),
-        requestStart: cfg().get<string[]>('requestStart', ['[REQ]']),
-        requestEnd: cfg().get<string[]>('requestEnd', ['[RES]']),
-      });
-
-    /**
-     * 출력 한 줄기(터미널 명령 하나 · 디버그 세션 하나)를 읽는 곳. push 로 글을 넣고 끝나면 end.
-     * 로그가 IDLE_MS 동안 멈추면 붙잡아 둔 마지막 줄을 처리하고 화면을 맞춘다 (건수 <== Total 은 쿼리보다 늦게 온다)
-     */
-    const openSource = (key: object, label: string) => {
-      const reader = newReader();
-      const source = { label, lines: 0 };
-      sources.set(key, source);
-      refresh();
-      let idle: ReturnType<typeof setTimeout> | undefined;
-      const take = (list: LoggedQuery[]) => {
-        found += list.length;
-        for (const q of list) ring.add(q);
-      };
-      return {
-        push(chunk: string) {
-          if (disposed) return;
-          const n = chunk.split('\n').length - 1;
-          source.lines += n;
-          linesRead += n;
-          take(reader.push(chunk));
-          if (idle) clearTimeout(idle);
-          idle = setTimeout(() => {
-            if (disposed) return;
-            take(reader.flush());
-            refresh();
-          }, IDLE_MS);
-        },
-        end() {
-          if (idle) clearTimeout(idle);
-          sources.delete(key);
-          if (disposed) return;
-          take(reader.flush());
-          refresh();
-        },
-      };
-    };
-
-    /** 터미널 명령 하나의 출력을 끝까지 읽는다 */
-    const consume = async (execution: vscode.TerminalShellExecution, terminal: vscode.Terminal) => {
-      const src = openSource(execution, `터미널 "${terminal.name}"`);
-      try {
-        for await (const chunk of execution.read()) {
-          if (disposed) break;
-          src.push(chunk);
-        }
-      } catch {
-        // 터미널이 닫히는 등으로 읽기가 끊김
-      } finally {
-        src.end();
-      }
-    };
-
-    /**
-     * Run · Debug 로 띄운 서버: 디버그 콘솔로 나가는 출력(output 이벤트)을 엿본다.
-     * 출력이 터미널로 가는 설정(console: integratedTerminal)이면 여기로는 오지 않고 터미널 쪽에서 읽힌다
-     */
-    const debugTracker: vscode.DebugAdapterTrackerFactory = {
-      createDebugAdapterTracker(session) {
-        let src: ReturnType<typeof openSource> | undefined;
-        return {
-          onDidSendMessage(m: { type?: string; event?: string; body?: { category?: string; output?: string } }) {
-            if (m.type !== 'event' || m.event !== 'output' || !m.body?.output) return;
-            const cat = m.body.category ?? 'console';
-            if (cat !== 'stdout' && cat !== 'stderr' && cat !== 'console') return;
-            (src ??= openSource(session, `디버그 "${session.name}"`)).push(m.body.output);
+      const before = ring.items().length;
+      if (last?.text) {
+        const r = parseLog(last.text, {
+          max: maxRequests(),
+          filter: new QueryFilter(want.include, want.exclude),
+          latestOnly: want.latestOnly,
+          reader: {
+            auto: cfg().get<boolean>('autoDetect', true),
+            keywords: cfg().get<string[]>('loggers', []),
+            requestStart: cfg().get<string[]>('requestStart', ['[REQ]']),
+            requestEnd: cfg().get<string[]>('requestEnd', ['[RES]']),
           },
-          onWillStopSession: () => src?.end(),
-          onExit: () => src?.end(),
-        };
-      },
+        });
+        ring = r.ring;
+      } else ring.setFilter(new QueryFilter(want.include, want.exclude), want.latestOnly);
+      const after = ring.items().length;
+      return { removed: Math.max(0, before - after), restored: Math.max(0, after - before) };
     };
 
     /**
-     * 고른 로그에서 읽기: 터미널에서 고른 글 → 편집기에서 고른 글 → 클립보드 순으로 찾아 쿼리를 넣는다.
+     * 고른 로그에서 읽기: 터미널에서 고른 글 → 편집기에서 고른 글 → 클립보드 순으로 찾아 그 글만 파싱해 목록 창을 연다
+     * (터미널에서 밀려난 예전 로그를 로그 파일에서 가져올 때, 로그의 한 부분만 볼 때).
      * 터미널의 고른 글은 복사 명령으로만 가져올 수 있어, 잠깐 클립보드를 쓰고 원래 내용으로 돌려 둔다
      */
     const readSelection = async () => {
@@ -396,54 +382,29 @@ export const sqlLog: Feature = {
         from = '클립보드';
       }
       if (!text.trim()) {
-        void vscode.window.showInformationMessage('읽을 로그가 없습니다. 터미널에서 SQL 로그(==> Preparing 줄부터 <== Total 까지)를 드래그해 고른 뒤 다시 실행하세요.');
+        void vscode.window.showInformationMessage('읽을 로그가 없습니다. 터미널이나 편집기에서 SQL 로그(==> Preparing 줄부터 <== Total 까지)를 드래그해 고른 뒤 다시 실행하세요.');
         return;
       }
-      const reader = newReader();
-      const found = [...reader.push(text.endsWith('\n') ? text : text + '\n'), ...reader.flush()];
-      const before2 = ring.excluded;
-      const added = found.filter((q) => ring.add(q)).length;
-      refresh();
-      const skipped = ring.excluded - before2;
-      if (!found.length) {
+      const keep = { ring, last };
+      const r = parse(text, from);
+      const found = ring.items().length;
+      if (!found && !ring.excluded) {
+        ring = keep.ring;
+        last = keep.last;
         void vscode.window.showInformationMessage(`${from}에서 SQL 로그를 찾지 못했습니다. ==> Preparing 줄이 들어 있게 골라 주세요.`);
         return;
       }
-      void vscode.window.showInformationMessage(`${from}에서 쿼리 ${added}개를 넣었습니다${skipped ? ` (수집 필터로 ${skipped}개 뺌)` : ''}.`);
-      if (added) pick();
+      open(`${from} ${r.lines}줄에서 쿼리 ${found}${ring.excluded ? ` (수집 필터로 ${ring.excluded}개 뺌)` : ''}`);
     };
 
     const subs: vscode.Disposable[] = [
       { dispose: () => ((disposed = true), closeSqlLogPicker()) },
       status,
-      vscode.commands.registerCommand('devBoost.sqlLog.pick', pick),
+      vscode.commands.registerCommand('devBoost.sqlLog.pick', () => pick()),
       vscode.commands.registerCommand('devBoost.sqlLog.readSelection', readSelection),
-      vscode.debug.registerDebugAdapterTrackerFactory('*', debugTracker),
-      vscode.commands.registerCommand('devBoost.sqlLog.useDebugConsole', useDebugConsole),
-      vscode.debug.onDidStartDebugSession((s) => void onJavaStart(s)),
-      vscode.window.onDidOpenTerminal(refresh),
-      vscode.window.onDidCloseTerminal(refresh),
       vscode.commands.registerCommand('devBoost.sqlLog.send', (id: number) => send(ring.get(Number(id)))),
-      vscode.commands.registerCommand('devBoost.sqlLog.clear', clear),
-      vscode.workspace.onDidChangeConfiguration((e) => {
-        if (e.affectsConfiguration('devBoost.dbConsole.sqlLog.maxRequests')) {
-          ring.setMax(maxRequests());
-          refresh();
-        }
-        if (e.affectsConfiguration('devBoost.dbConsole.sqlLog.nPlusOne')) refresh();
-        // 필터를 바꾸면 이미 모인 목록에도 적용한다
-        if (FILTER_SETTINGS.some((k) => e.affectsConfiguration(k))) {
-          ring.setFilter(readFilter(), cfg().get<boolean>('latestOnly', false));
-          refresh();
-        }
-      }),
     ];
-    // 터미널 출력 읽기는 VS Code 1.93 부터 (그 전 버전에서는 명령만 등록되고 쿼리는 모이지 않는다)
-    if (typeof vscode.window.onDidStartTerminalShellExecution === 'function') {
-      subs.push(vscode.window.onDidStartTerminalShellExecution((e) => void consume(e.execution, e.terminal)));
-    }
-    if (typeof vscode.window.onDidChangeTerminalShellIntegration === 'function') subs.push(vscode.window.onDidChangeTerminalShellIntegration(refresh));
-    refresh();
+    void offerRestoreTerminal();
     return subs;
   },
 };
