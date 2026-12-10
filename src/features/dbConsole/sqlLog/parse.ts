@@ -227,7 +227,7 @@ export function layoutSql(sql: string): string {
 /** 줄 머리의 시각. 2026-11-10 12:00:00 · 12:00:00.123 · 20170202 20:37:02.037 · [2026-11-10T… */
 const TIME_HEAD = /^\s*\[?(?:\d{2,4}[-/.:]\d{2}|\d{6,8}[ T_-]\d{2}:\d{2})/;
 /** 줄 머리의 로그 수준 (뒤에 글이 이어질 때만 — SQL 의 INFO, 같은 칼럼 줄과 구분) */
-const LEVEL_HEAD = /^\s*\[?\s*(?:TRACE|DEBUG|INFO|WARN|ERROR|FATAL)\]?\s+\S/;
+const LEVEL_HEAD = /^\s*(?:\[\s*)?(?:TRACE|DEBUG|INFO|WARN|ERROR|FATAL)\]?\s+\S/;
 
 /** 로그 한 건이 시작하는 줄인가 (시각이나 로그 수준으로 시작) */
 function isLogHead(line: string): boolean {
@@ -340,8 +340,11 @@ type Source = 'mybatis' | 'sqlonly' | 'sqltiming' | 'generic' | 'custom';
 type BlockKind = Exclude<Source, 'mybatis'>;
 
 const VERB = String.raw`(?:select|insert\s+into|update|delete|merge\s+into|with)\b`;
-/** 로그 줄에서 내용이 SQL 로 시작하는 자리: 구분자(: - ] > |) 뒤나 줄 머리, 앞에 번호·주석이 있어도 된다 */
-const SQL_IN_HEAD = new RegExp(String.raw`(?:^|[:\-\]>|]\s+|\s{2,})(?:\d+\.\s+)?((?:\/\*.*?\*\/\s*)*${VERB}.*)$`, 'i');
+/**
+ * 로그 줄에서 내용이 SQL 로 시작하는 자리: 구분자(: - ] > |) 뒤나 줄 머리, 앞에 번호·주석이 있어도 된다.
+ * 공백 묶음은 그 묶음의 첫 칸에서만 본다 — 공백이 길게 이어진 줄에서 칸마다 다시 훑어 느려지지 않게
+ */
+const SQL_IN_HEAD = new RegExp(String.raw`(?:^|[:\-\]>|]\s+|(?<!\s)\s{2,})(?:\d+\.\s+)?((?:\/\*.*?\*\/\s*)*${VERB}.*)$`, 'i');
 /** 내용 없이 끝난 로그 줄 (SQL 이 다음 줄부터 찍힌다) */
 const EMPTY_HEAD = /(?:[:\-|>]\s*|\]\s*)$/;
 /** 덩어리의 첫 줄이 SQL 로 시작하는가 */
@@ -629,6 +632,39 @@ export class LogReader {
     const q = this.last.get(prefixKey(m[1]));
     if (q) q.rows = Number(m[2]);
   }
+}
+
+/** 한 번에 파서에 넣는 글 크기 */
+const FEED = 64 * 1024;
+
+export interface ParseLogOptions {
+  /** 남길 최근 요청 수 */
+  max: number;
+  filter?: QueryFilter;
+  latestOnly?: boolean;
+  reader?: LogReaderOptions;
+  now?: () => number;
+}
+
+/**
+ * 로그 글 한 덩어리(터미널에 남아 있는 글, 고른 글)를 처음부터 끝까지 읽어 최근 요청 max 개의 쿼리를 돌려준다.
+ * 글이 줄 끝 없이 끝나도 마지막 줄까지 읽는다. lines 는 읽은 줄 수
+ */
+export function parseLog(text: string, options: ParseLogOptions): { ring: QueryRing; lines: number; found: number } {
+  const ring = new QueryRing(Math.max(1, options.max), options.filter ?? new QueryFilter(), !!options.latestOnly);
+  const reader = new LogReader(options.now ?? Date.now, options.reader ?? {});
+  const body = text.replace(/\r\n?/g, '\n');
+  const all = !body || body.endsWith('\n') ? body : body + '\n';
+  let lines = 0;
+  let found = 0;
+  const take = (list: LoggedQuery[]) => {
+    found += list.length;
+    for (const q of list) ring.add(q);
+  };
+  for (let at = 0; at < all.length; at += FEED) take(reader.push(all.slice(at, at + FEED)));
+  take(reader.flush());
+  for (let i = all.indexOf('\n'); i >= 0; i = all.indexOf('\n', i + 1)) lines++;
+  return { ring, lines, found };
 }
 
 /** 낱말 경계 글자 (식별자에 쓰이는 글자) */

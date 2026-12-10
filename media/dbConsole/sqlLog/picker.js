@@ -20,7 +20,7 @@
   let rules = { include: [], exclude: [], latestOnly: false };
   let diagnosis = [];
   let layout = { rules: false }; // 나누기 크기(left %, inner px) · 수집 필터 폄
-  let debugConsole = true; // Java 실행이 이미 디버그 콘솔인지 (아니면 전환 단추를 보인다)
+  let scrollNote = ''; // 터미널 보관 줄 수가 모자랄 때의 안내 (있으면 늘리기 단추를 보인다)
 
   /** 필터를 바꿔 달라고 보낸다 (확장이 저장하고 목록을 다시 보낸다) */
   function sendRules(next, note) {
@@ -128,7 +128,7 @@
   });
   // 단추에 초점이 남으면 뒤이은 Enter 가 단추도 누르고 콘솔로도 보낸다 → 찾기 칸으로 돌려 둔다
   $('reload').addEventListener('click', () => (vscode.postMessage({ type: 'reload' }), $filter.focus()));
-  $('clear').addEventListener('click', () => (vscode.postMessage({ type: 'clear' }), $filter.focus()));
+  $('more').addEventListener('click', () => (vscode.postMessage({ type: 'moreScrollback' }), $filter.focus()));
 
   const KEYWORDS = new Set(
     ('SELECT FROM WHERE AND OR NOT IN IS NULL LIKE BETWEEN EXISTS JOIN LEFT RIGHT FULL INNER OUTER CROSS ON GROUP BY ORDER HAVING UNION ALL ' +
@@ -215,19 +215,17 @@
       return;
     }
     const box = div('empty');
-    box.appendChild(div('', '모은 쿼리가 없습니다.'));
+    box.appendChild(div('', '가져온 쿼리가 없습니다.'));
     for (const line of diagnosis) box.appendChild(div('why', line));
-    if (!debugConsole) {
-      const d = document.createElement('button');
-      d.className = 'primary';
-      d.textContent = '디버그 콘솔로 전환';
-      d.title = 'F5 · Run · Debug 로 띄우는 Java 서버의 로그를 디버그 콘솔로 보내 SQL 을 모읍니다 (사용자 설정 java.debug.settings.console). 바꾼 뒤 서버를 다시 실행하세요';
-      d.addEventListener('click', () => vscode.postMessage({ type: 'useDebugConsole' }));
-      box.appendChild(d);
-    }
+    const r = document.createElement('button');
+    r.className = 'primary';
+    r.textContent = '터미널 다시 읽기';
+    r.title = '서버 로그가 나오는 터미널을 한 번 누른 뒤 누르세요';
+    r.addEventListener('click', () => vscode.postMessage({ type: 'reload' }));
+    box.appendChild(r);
     const b = document.createElement('button');
     b.textContent = '고른 로그에서 읽기';
-    b.title = '터미널에서 SQL 로그를 드래그해 고른 뒤 누르세요 (편집기에서 고른 글 · 클립보드도 됨)';
+    b.title = '터미널이나 편집기(로그 파일)에서 SQL 로그를 드래그해 고른 뒤 누르세요 (클립보드도 됨)';
     b.addEventListener('click', () => vscode.postMessage({ type: 'readSelection' }));
     box.appendChild(b);
     $list.appendChild(box);
@@ -448,6 +446,7 @@
     else if (e.key === 'PageUp') move(-5);
     else if (e.key === 'Enter') act(view === 'request' && !e.altKey ? 'sendGroup' : 'send');
     else if (e.key === 'Escape') vscode.postMessage({ type: 'close' });
+    else if (e.key === 'F5') vscode.postMessage({ type: 'reload' });
     else if ((e.ctrlKey || e.metaKey) && e.key === '1') setView('request');
     else if ((e.ctrlKey || e.metaKey) && e.key === '2') setView('query');
     else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && !String(window.getSelection())) act('copy');
@@ -477,7 +476,7 @@
     );
     if (!keep) {
       view = m.view === 'query' ? 'query' : 'request';
-      curGroup = m.focus && groups.some((g) => g.key === m.focus) ? m.focus : groups.length ? groups[0].key : '';
+      curGroup = groups.length ? groups[0].key : '';
       cur = view === 'query' ? (all.length ? all[0].id : -1) : -1;
       if (view === 'request') pickFirstInner();
     }
@@ -489,13 +488,15 @@
       const keep = !!m.note; // 필터를 바꿔 다시 받은 목록이면 고른 것 · 찾기 글을 그대로
       rules = m.filter;
       diagnosis = m.diagnose || [];
-      debugConsole = m.debugConsole !== false;
+      scrollNote = m.scrollback || '';
+      $('more').hidden = !scrollNote;
+      $('more').textContent = scrollNote ? '⚠ ' + scrollNote + ' — 늘리기' : '';
       const $note = $('note');
       $note.textContent = m.note || '';
       $note.className = /못했/.test(m.note || '') ? 'err' : 'ok';
       filtered(m.excluded);
       load(m, keep);
-      $('opened').textContent = m.openedAt + ' 의 목록';
+      $('opened').textContent = (m.source ? m.source + ' · ' : '') + m.openedAt + ' 에 읽음';
       if (!keep) {
         if (m.layout && typeof m.layout === 'object') layout = Object.assign({ rules: false }, m.layout);
         applyLayout();

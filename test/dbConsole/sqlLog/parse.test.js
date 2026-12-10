@@ -445,24 +445,91 @@ test('최근 쿼리 목록: 필터를 풀면 걸려 있던 쿼리가 차례대�
   assert.deepStrictEqual(many.items()[0].sql, 'SELECT 59 FROM X');
 });
 
-// ── Run · Debug 로 띄운 Java 서버: 출력 곳 · 설정에 적을 값
-const { javaOutputPlace, withColorArg, COLOR_ARG } = require(path.join(__dirname, '..', '..', '..', 'out', 'features', 'dbConsole', 'sqlLog', 'launch.js'));
+// ── 터미널에 남은 글을 한 번에 읽기
+const { parseLog } = require(path.join(__dirname, '..', '..', '..', 'out', 'features', 'dbConsole', 'sqlLog', 'parse.js'));
 
-test('Java 실행의 출력 곳: 실행 설정의 console → 사용자 설정 → 기본(터미널)', () => {
-  assert.deepStrictEqual(javaOutputPlace(undefined, undefined), { place: 'terminal', explicit: false });
-  assert.deepStrictEqual(javaOutputPlace(undefined, 'internalConsole'), { place: 'debugConsole', explicit: false });
-  assert.deepStrictEqual(javaOutputPlace('integratedTerminal', 'internalConsole'), { place: 'terminal', explicit: true }, 'launch.json 이 이긴다');
-  assert.deepStrictEqual(javaOutputPlace('internalConsole', 'integratedTerminal'), { place: 'debugConsole', explicit: true });
-  assert.deepStrictEqual(javaOutputPlace('externalTerminal', undefined), { place: 'external', explicit: true });
-  assert.deepStrictEqual(javaOutputPlace('', 'internalConsole'), { place: 'debugConsole', explicit: false });
+const reqLog = (n, url, sqls) =>
+  [
+    `2026-12-11 00:10:${String(n).padStart(2, '0')}.000  INFO 1 --- [nio-8080-exec-${n % 3}] c.e.LogFilter : [REQ][k${n}] GET ${url}`,
+    ...sqls.flatMap((sql) => [
+      `2026-12-11 00:10:${String(n).padStart(2, '0')}.010 DEBUG 1 --- [nio-8080-exec-${n % 3}] c.e.m.PartMapper.select : ==>  Preparing: ${sql}`,
+      `2026-12-11 00:10:${String(n).padStart(2, '0')}.011 DEBUG 1 --- [nio-8080-exec-${n % 3}] c.e.m.PartMapper.select : ==> Parameters: ${n}(Integer)`,
+      `2026-12-11 00:10:${String(n).padStart(2, '0')}.012 DEBUG 1 --- [nio-8080-exec-${n % 3}] c.e.m.PartMapper.select : <==      Total: 1`,
+    ]),
+    `2026-12-11 00:10:${String(n).padStart(2, '0')}.020  INFO 1 --- [nio-8080-exec-${n % 3}] c.e.LogFilter : [RES][k${n}] GET ${url} status=200 | 20ms`,
+  ].join('\n');
+
+test('한 번에 읽기: 글의 끝에서부터 최근 요청 max 개, 줄 끝 없이 끝나도 마지막 쿼리까지', () => {
+  const text = Array.from({ length: 12 }, (_, i) => reqLog(i, `/api/part/${i}`, ['SELECT * FROM TB_PART WHERE ID = ?'])).join('\n');
+  const r = parseLog(text, { max: 5, now: () => 1000 });
+  assert.strictEqual(r.lines, 12 * 5);
+  assert.strictEqual(r.found, 12);
+  const groups = r.ring.groups();
+  assert.deepStrictEqual(groups.map((g) => g.req.url), ['/api/part/11', '/api/part/10', '/api/part/9', '/api/part/8', '/api/part/7'], '늦게 시작한 요청부터 5개');
+  assert.strictEqual(groups[0].queries[0].sql, 'SELECT * FROM TB_PART WHERE ID = 11');
+  assert.strictEqual(groups[0].queries[0].rows, 1);
+  assert.strictEqual(groups[0].req.status, 200);
+  // 마지막 줄이 Parameters 로 끝나도(줄 끝 없음) 그 쿼리가 나온다
+  const cut = `${P}==>  Preparing: SELECT 1 FROM DUAL WHERE A = ?\n${P}==> Parameters: 7(Integer)`;
+  assert.deepStrictEqual(parseLog(cut, { max: 5 }).ring.items().map((q) => q.sql), ['SELECT 1 FROM DUAL WHERE A = 7']);
+  // 빈 글
+  const none = parseLog('', { max: 5 });
+  assert.strictEqual(none.lines, 0);
+  assert.strictEqual(none.ring.items().length, 0);
 });
 
-test('설정에 적을 vmArgs: 적어 둔 값 뒤에 색 옵션을 잇고, 이미 정했으면 그대로', () => {
-  assert.strictEqual(withColorArg(''), COLOR_ARG);
-  assert.strictEqual(withColorArg(undefined), COLOR_ARG);
-  assert.strictEqual(withColorArg(' -Xmx1g '), `-Xmx1g ${COLOR_ARG}`);
-  assert.strictEqual(withColorArg('-Dspring.output.ansi.enabled=NEVER'), undefined);
-  assert.strictEqual(withColorArg(`-Xmx1g ${COLOR_ARG}`), undefined);
+test('한 번에 읽기: Windows 줄 끝(CRLF), 수집 필터 · 같은 쿼리 하나만', () => {
+  const text = [reqLog(1, '/a', ['SELECT * FROM TB_COMM_CODE WHERE ID = ?', 'SELECT * FROM TB_PART WHERE ID = ?']), reqLog(2, '/b', ['SELECT * FROM TB_PART WHERE ID = ?'])].join('\n').replace(/\n/g, '\r\n');
+  const all = parseLog(text, { max: 10 });
+  assert.strictEqual(all.lines, 13);
+  assert.strictEqual(all.ring.items().length, 3);
+  assert.ok(all.ring.items().every((q) => !q.sql.includes('\r')));
+  const ex = parseLog(text, { max: 10, filter: new QueryFilter([], ['TB_COMM*']) });
+  assert.deepStrictEqual(ex.ring.items().map((q) => q.sql), ['SELECT * FROM TB_PART WHERE ID = 2', 'SELECT * FROM TB_PART WHERE ID = 1']);
+  assert.strictEqual(ex.ring.excluded, 1);
+  const latest = parseLog(text, { max: 10, latestOnly: true });
+  assert.strictEqual(latest.ring.items().length, 1, 'mapper 메서드가 같은 쿼리는 최근 하나');
+});
+
+test('한 번에 읽기: 로그가 아주 많아도 금방 끝난다 (쿼리 2만 개 · 20만 줄)', () => {
+  const one = (i) =>
+    [
+      `2026-12-11 00:10:01.000 DEBUG 1 --- [nio-8080-exec-1] jdbc.sqltiming                           :  com.x.Y.execute(Y.java:44)`,
+      `1. INSERT /* PartMapper.insertPart */ INTO TB_PART`,
+      `               ( PART_ID, PART_NO, PART_NM )`,
+      `        VALUES`,
+      `               ( 'P${i}', 'PN-${i}', '부품 ${i}' )`,
+      ` {executed in 1 msec}`,
+      `2026-12-11 00:10:01.001 DEBUG 1 --- [nio-8080-exec-1] c.e.plm.PartService                      : processing ${i}`,
+      `2026-12-11 00:10:01.001 DEBUG 1 --- [nio-8080-exec-1] c.e.plm.PartService                      : step a ${i}`,
+      `2026-12-11 00:10:01.001 DEBUG 1 --- [nio-8080-exec-1] c.e.plm.PartService                      : step b ${i}`,
+      `2026-12-11 00:10:01.001 DEBUG 1 --- [nio-8080-exec-1] c.e.plm.PartService                      : done ${i}`,
+    ].join('\n');
+  const text = Array.from({ length: 20000 }, (_, i) => one(i)).join('\n') + '\n';
+  const t0 = Date.now();
+  const r = parseLog(text, { max: 10 });
+  const ms = Date.now() - t0;
+  assert.strictEqual(r.lines, 200000);
+  assert.strictEqual(r.found, 20000);
+  assert.strictEqual(r.ring.groups()[0].queries.length, PER_REQUEST, '한 묶음에 50개까지');
+  assert.strictEqual(r.ring.groups()[0].overflow, 20000 - PER_REQUEST);
+  assert.ok(ms < 5000, `20만 줄에 ${ms}ms`);
+});
+
+test('공백이 아주 길게 이어진 로그 줄에서도 느려지지 않는다', () => {
+  const line = `2026-12-11 00:10:01.000 DEBUG 1 --- [nio-8080-exec-1] c.e.x.Report : row${' '.repeat(5000)}end`;
+  const text = Array.from({ length: 300 }, () => line).join('\n') + '\n' + ' '.repeat(5000) + 'x\n';
+  const t0 = Date.now();
+  const r = parseLog(text + `${P}==>  Preparing: SELECT 1 FROM DUAL\n${P}==> Parameters: \n`, { max: 5 });
+  const ms = Date.now() - t0;
+  assert.strictEqual(r.ring.items().length, 1);
+  assert.ok(ms < 1000, `공백 5000칸 줄 300개에 ${ms}ms`);
+  // 공백 두 칸 뒤의 SQL 은 여전히 알아본다
+  const sql = parseLog('2026-12-11 00:10:01.000 DEBUG 1 --- [x] QueryLog   select * from TB_A where id = 1\n', { max: 5 });
+  assert.deepStrictEqual(sql.ring.items().map((q) => q.sql), ['select * from TB_A where id = 1']);
+  // [ DEBUG] 처럼 괄호 안에 공백이 있는 로그 수준
+  const lvl = parseLog('[ DEBUG] QueryLog : select * from TB_B where id = 2\n', { max: 5 });
+  assert.deepStrictEqual(lvl.ring.items().map((q) => q.sql), ['select * from TB_B where id = 2']);
 });
 
 // ── 요청 단위 (요청 top 10)

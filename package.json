@@ -3,7 +3,7 @@
   "displayName": "DevBoost",
   "description": "개발 편의 기능 모음 — 통합 검색(Search Everywhere), MyBatis SQL 실행, DB 스키마·테이블 정의서, JavaScript · 정규식 작업대, Git 동기화(받기 전에 원격과 비교) 등. 기능별로 켜고 끌 수 있음",
   "icon": "resources/icons/devboost.png",
-  "version": "0.37.1",
+  "version": "0.38.0",
   "publisher": "powerkkim",
   "license": "MIT",
   "repository": {
@@ -294,22 +294,12 @@
       },
       {
         "command": "devBoost.sqlLog.pick",
-        "title": "SQL 로그 — 최근 쿼리를 콘솔로",
+        "title": "SQL 로그 — 이 터미널에서 가져오기 (터미널에 찍힌 쿼리를 골라 콘솔로)",
         "category": "DevBoost · DB 콘솔"
       },
       {
         "command": "devBoost.sqlLog.readSelection",
-        "title": "SQL 로그 — 고른 로그에서 읽기 (이미 떠 있는 서버의 로그)",
-        "category": "DevBoost · DB 콘솔"
-      },
-      {
-        "command": "devBoost.sqlLog.useDebugConsole",
-        "title": "SQL 로그 — 디버그 콘솔로 전환 (Run · Debug 로 띄운 Java 서버의 SQL 모으기)",
-        "category": "DevBoost · DB 콘솔"
-      },
-      {
-        "command": "devBoost.sqlLog.clear",
-        "title": "SQL 로그 — 최근 쿼리 목록 비우기",
+        "title": "SQL 로그 — 고른 로그에서 읽기 (드래그한 부분 · 로그 파일)",
         "category": "DevBoost · DB 콘솔"
       },
       {
@@ -658,10 +648,6 @@
           "when": "config.devBoost.dbConsole.enabled && config.devBoost.dbConsole.sqlLog.enabled"
         },
         {
-          "command": "devBoost.sqlLog.clear",
-          "when": "config.devBoost.dbConsole.enabled && config.devBoost.dbConsole.sqlLog.enabled"
-        },
-        {
           "command": "devBoost.sqlLog.send",
           "when": "false"
         },
@@ -703,10 +689,6 @@
         },
         {
           "command": "devBoost.sqlLog.readSelection",
-          "when": "config.devBoost.dbConsole.enabled && config.devBoost.dbConsole.sqlLog.enabled"
-        },
-        {
-          "command": "devBoost.sqlLog.useDebugConsole",
           "when": "config.devBoost.dbConsole.enabled && config.devBoost.dbConsole.sqlLog.enabled"
         },
         {
@@ -1002,9 +984,14 @@
       ],
       "terminal/context": [
         {
-          "command": "devBoost.sqlLog.readSelection",
+          "command": "devBoost.sqlLog.pick",
           "when": "config.devBoost.dbConsole.enabled && config.devBoost.dbConsole.sqlLog.enabled",
           "group": "devboost@1"
+        },
+        {
+          "command": "devBoost.sqlLog.readSelection",
+          "when": "config.devBoost.dbConsole.enabled && config.devBoost.dbConsole.sqlLog.enabled && terminalTextSelected",
+          "group": "devboost@2"
         }
       ],
       "explorer/context": [
@@ -1125,12 +1112,6 @@
         "key": "ctrl+alt+r",
         "mac": "cmd+alt+r",
         "when": "config.devBoost.playground.enabled && config.devBoost.playground.regexBench.enabled"
-      },
-      {
-        "command": "devBoost.sqlLog.clear",
-        "key": "ctrl+alt+shift+l",
-        "mac": "cmd+alt+shift+l",
-        "when": "config.devBoost.dbConsole.enabled && config.devBoost.dbConsole.sqlLog.enabled"
       },
       {
         "command": "devBoost.gitSync.check",
@@ -1410,7 +1391,7 @@
             "type": "boolean",
             "default": true,
             "order": 0,
-            "markdownDescription": "VS Code 터미널에서 실행한 서버(`gradlew bootRun`, `mvn spring-boot:run`)와 Run · Debug 로 띄운 서버(디버그 콘솔)의 SQL 로그(MyBatis `==> Preparing`, log4jdbc `jdbc.sqltiming`·`jdbc.sqlonly`, 그 밖에 SQL 로 시작하는 로그)에서 쿼리를 골라 둠. MyBatis 로그는 `?` 자리에 값을 채움. `Ctrl+Alt+L` 이나 상태바 `SQL 요청 n` 으로 여는 창에서 골라 DB 콘솔에 옮김 (실행은 콘솔에서 직접). Run · Debug 로 띄우는 Java 서버는 출력이 디버그 콘솔이어야 읽을 수 있음 — 명령 `SQL 로그 — 디버그 콘솔로 전환` 이 설정(`java.debug.settings.console` · `vmArgs`)에 적어 줌. 이 기능이 켜지기 전에 띄운 서버는 터미널에서 로그를 드래그하고 우클릭 → `SQL 로그 — 고른 로그에서 읽기`"
+            "markdownDescription": "터미널에 찍힌 서버 로그(MyBatis `==> Preparing`, log4jdbc `jdbc.sqltiming`·`jdbc.sqlonly`, 그 밖에 SQL 로 시작하는 로그)에서 쿼리를 가져옴. 터미널 우클릭 → `SQL 로그 — 이 터미널에서 가져오기`, `Ctrl+Alt+L`, 상태바 `SQL 로그` 를 누른 그 순간에 터미널에 남아 있는 로그를 읽어 목록 창을 엶 (서버가 도는 동안에는 아무것도 하지 않음 — 로그를 엿보거나 쌓지 않음). 서버를 어떻게 띄웠든(F5 · Run · `mvn spring-boot:run` · `gradlew bootRun` · 먼저 떠 있던 서버) 같음. MyBatis 로그는 `?` 자리에 값을 채움. 목록에서 골라 DB 콘솔에 옮김 (실행은 콘솔에서 직접). 터미널에 남은 줄만 읽으므로 `terminal.integrated.scrollback` 을 넉넉히(예: 20000) — 작으면 늘릴지 물어봄. 밀려난 로그는 로그 파일을 열어 드래그하고 `SQL 로그 — 고른 로그에서 읽기`"
           },
           "devBoost.dbConsole.sqlLog.autoDetect": {
             "type": "boolean",
@@ -1425,7 +1406,7 @@
             },
             "default": [],
             "order": 2,
-            "markdownDescription": "자동으로 안 잡히는 SQL 로그가 있을 때, 그 로그 줄에 항상 들어 있는 낱말(로거 이름 등)을 적음. 그 낱말 뒤부터 다음 로그 줄 전까지를 쿼리 한 건으로 읽음. 예: `[\"SQL_LOG\", \"c.e.common.QueryLogger\"]`. 바꾼 뒤에 시작한 명령부터 적용"
+            "markdownDescription": "자동으로 안 잡히는 SQL 로그가 있을 때, 그 로그 줄에 항상 들어 있는 낱말(로거 이름 등)을 적음. 그 낱말 뒤부터 다음 로그 줄 전까지를 쿼리 한 건으로 읽음. 예: `[\"SQL_LOG\", \"c.e.common.QueryLogger\"]`. 다음에 읽을 때(새로 고침)부터 적용"
           },
           "devBoost.dbConsole.sqlLog.maxRequests": {
             "order": 3,
@@ -1433,7 +1414,7 @@
             "default": 10,
             "minimum": 1,
             "maximum": 30,
-            "markdownDescription": "기억해 둘 최근 요청 수. 요청 하나에는 그 요청이 돌린 쿼리를 50개까지 담음 (넘으면 개수만). 요청 줄이 없는 로그는 같은 스레드에서 2초 안에 이어 돈 쿼리를 한 묶음으로 침. 메모리에만 두고 VS Code 를 닫으면 사라짐"
+            "markdownDescription": "목록에 보일 최근 요청 수 (터미널에 남은 로그의 끝에서부터). 요청 하나에는 그 요청이 돌린 쿼리를 50개까지 담음 (넘으면 개수만). 요청 줄이 없는 로그는 같은 스레드에서 2초 안에 이어 돈 쿼리를 한 묶음으로 침. 읽은 내용은 목록 창이 떠 있는 동안만 메모리에 둠"
           },
           "devBoost.dbConsole.sqlLog.requestStart": {
             "order": 3.1,
@@ -1472,7 +1453,7 @@
             },
             "default": [],
             "order": 4,
-            "markdownDescription": "수집 제외 — 이 낱말이 든 쿼리는 모으지 않음 (최근 쿼리 자리를 차지하지 않게). 쿼리 id(SQL 머리 주석) · mapper 이름 · SQL 글(테이블 이름 등)에서 찾음. 대소문자 무시, 낱말 단위(`TB_USER` 는 `TB_USER_ROLE` 에 맞지 않음), `*` 는 이름 글자 여럿. 예: `[\"selectCommonCode\", \"CommonMapper\", \"TB_COMM*\", \"*Session*\"]`. 목록 창(`Ctrl+Alt+L`) 오른쪽 아래 `수집 제외` 칸에서 더하고(⊕ · 직접 입력) ✕ 로 뺌 — 빼면 그 낱말로 빠져 있던 최근 쿼리(50개까지)가 목록으로 돌아옴"
+            "markdownDescription": "수집 제외 — 이 낱말이 든 쿼리는 가져오지 않음 (최근 요청 자리를 차지하지 않게). 쿼리 id(SQL 머리 주석) · mapper 이름 · SQL 글(테이블 이름 등)에서 찾음. 대소문자 무시, 낱말 단위(`TB_USER` 는 `TB_USER_ROLE` 에 맞지 않음), `*` 는 이름 글자 여럿. 예: `[\"selectCommonCode\", \"CommonMapper\", \"TB_COMM*\", \"*Session*\"]`. 목록 창(`Ctrl+Alt+L`) 오른쪽 아래 `수집 제외` 칸에서 더하고(⊕ · 직접 입력) ✕ 로 뺌 — 바꾸면 읽어 둔 로그를 새 필터로 다시 읽음"
           },
           "devBoost.dbConsole.sqlLog.include": {
             "type": "array",
@@ -1481,7 +1462,7 @@
             },
             "default": [],
             "order": 5,
-            "markdownDescription": "수집 포함 — 적으면 이 낱말 가운데 하나가 든 쿼리만 모음 (비우면 모두). 찾는 곳 · 규칙은 `exclude` 와 같고, `exclude` 가 먼저. 예: 지금 만드는 화면의 mapper 만 보고 싶을 때 `[\"OrderMapper\", \"TB_ORDER*\"]`"
+            "markdownDescription": "수집 포함 — 적으면 이 낱말 가운데 하나가 든 쿼리만 가져옴 (비우면 모두). 찾는 곳 · 규칙은 `exclude` 와 같고, `exclude` 가 먼저. 예: 지금 만드는 화면의 mapper 만 보고 싶을 때 `[\"OrderMapper\", \"TB_ORDER*\"]`"
           },
           "devBoost.dbConsole.sqlLog.latestOnly": {
             "type": "boolean",
