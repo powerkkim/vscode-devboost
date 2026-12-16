@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import { Feature } from './core/feature';
 import { migrateSettings, SettingScope } from './core/settings';
+import { startDiagnostics } from './core/diagnostics';
 import { searchEverywhere } from './features/searchEverywhere';
 import { dbConsole } from './features/dbConsole';
 import { Sessions } from './features/dbConsole/sessions';
@@ -92,6 +93,8 @@ function sync(context: vscode.ExtensionContext) {
 export async function activate(context: vscode.ExtensionContext) {
   // 옛 이름의 스위치를 꺼 둔 사람은 새 이름에서도 꺼진 채로 시작해야 하므로, 기능을 켜기 전에 옮긴다
   await moveRenamedSettings().catch(() => undefined);
+  // 진단 기록은 기능보다 먼저 (기능이 시작하며 하는 일도 세게)
+  context.subscriptions.push(...startDiagnostics(context, () => FEATURES.filter((f) => running.has(f.id)).map((f) => f.name)));
   sync(context);
 
   // 설정 화면에서 체크박스를 바꾸면 창을 다시 열지 않아도 즉시 반영

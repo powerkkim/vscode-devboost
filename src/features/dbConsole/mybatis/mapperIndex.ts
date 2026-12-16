@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import * as fs from 'fs';
+import { diag } from '../../../core/diag';
 import { MapperDoc, parseMapper } from './mapper/mapperDoc';
 import { FragmentResolver } from './mapper/render';
 
@@ -30,8 +31,10 @@ export class MapperIndex implements vscode.Disposable {
     this.watcher = vscode.workspace.createFileSystemWatcher('**/*.xml');
     const refresh = (uri: vscode.Uri) => {
       if (!this.built) return;
+      const end = diag.start('mapper XML 감시 처리');
       this.indexFile(uri.fsPath);
       this.changed.fire();
+      end();
     };
     this.watcher.onDidChange(refresh);
     this.watcher.onDidCreate(refresh);
