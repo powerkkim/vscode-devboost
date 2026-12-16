@@ -8,7 +8,7 @@ import { closeSqlLogPicker, showSqlLogPicker } from './picker';
  * 고르면 DB 콘솔(그 연결의 로그용 콘솔 하나)에 옮긴다 (실행은 하지 않는다).
  *
  * 서버가 도는 동안에는 아무것도 하지 않는다 — 로그를 엿보거나 쌓아 두지 않는다 (로그가 쏟아져도 부하 0).
- * 터미널 우클릭 `SQL 로그 — 이 터미널에서 가져오기` · `Ctrl+Alt+L` · 상태바 `SQL 로그` 를 누른 그 순간에
+ * `Ctrl+Alt+L` · 상태바 `SQL 로그` 를 누른 그 순간에 (터미널 우클릭 메뉴에는 넣지 않는다 — 터미널은 원래 동작 그대로)
  * 터미널에 남아 있는 글을 읽어 파싱하고 목록 창을 연다. 서버를 어떻게 띄웠든(F5 · Run · mvn · gradle · 먼저 떠 있던 서버) 같다.
  *  - 터미널 내용은 VS Code 에 읽는 API 가 없어 `전체 선택 → 복사 → 선택 해제` 명령으로 가져온다 (클립보드는 잠깐 쓰고 원래대로)
  *  - 터미널에 남은 줄만 읽는다 → terminal.integrated.scrollback(기본 1000줄)이 작으면 늘리라고 알린다
@@ -76,7 +76,7 @@ export const sqlLog: Feature = {
     const tip = new vscode.MarkdownString(undefined, true);
     tip.isTrusted = { enabledCommands: ['devBoost.sqlLog.readSelection', 'devBoost.sqlLog.pick'] };
     tip.appendMarkdown(
-      `**SQL 로그** — 터미널에 찍힌 서버 로그에서 쿼리를 가져옵니다\n\n\`${PICK_KEY}\` · 여기 · 터미널 우클릭 → 지금 터미널에 남아 있는 로그를 읽어 목록 창을 엽니다 (서버가 도는 동안에는 아무것도 하지 않습니다)\n\n[$(selection) 고른 로그에서 읽기](command:devBoost.sqlLog.readSelection)`
+      `**SQL 로그** — 터미널에 찍힌 서버 로그에서 쿼리를 가져옵니다\n\n\`${PICK_KEY}\` · 여기 → 지금 터미널에 남아 있는 로그를 읽어 목록 창을 엽니다 (서버가 도는 동안에는 아무것도 하지 않습니다)\n\n[$(selection) 고른 로그에서 읽기](command:devBoost.sqlLog.readSelection)`
     );
     status.tooltip = tip;
     status.show();
@@ -135,7 +135,7 @@ export const sqlLog: Feature = {
       if (!last) {
         out.push(
           vscode.window.terminals.length
-            ? '읽을 터미널을 고르지 못했습니다. 서버 로그가 나오는 터미널을 한 번 누른 뒤 다시 여세요 (터미널 우클릭 → "SQL 로그 — 이 터미널에서 가져오기").'
+            ? '읽을 터미널을 고르지 못했습니다. 서버 로그가 나오는 터미널을 한 번 누른 뒤 다시 여세요.'
             : '열린 터미널이 없습니다. 서버를 VS Code 에서 띄운 뒤(F5 · Run · mvn spring-boot:run · gradlew bootRun) 다시 여세요. 로그 파일에서 가져오려면 편집기에서 로그를 드래그하고 "고른 로그에서 읽기".'
         );
         return out;
@@ -145,7 +145,7 @@ export const sqlLog: Feature = {
         else if (!last.lines) out.push(`${last.from}에서 글을 가져오지 못했습니다. 터미널을 한 번 누른 뒤 다시 해 보세요.`);
         else {
           out.push(`${last.from} ${last.lines}줄을 읽었지만 SQL 로그를 찾지 못했습니다.`);
-          if (last.terminal && vscode.window.terminals.length > 1) out.push('서버 로그가 나오는 터미널이 맞는지 확인하세요 — 그 터미널을 누르고 "새로 고침", 또는 터미널 우클릭 → "SQL 로그 — 이 터미널에서 가져오기".');
+          if (last.terminal && vscode.window.terminals.length > 1) out.push('서버 로그가 나오는 터미널이 맞는지 확인하세요 — 그 터미널을 한 번 누르고 "새로 고침".');
           out.push('화면을 한 번 조회한 뒤 "새로 고침" 해 보고, 그래도 없으면 설정 loggers 에 SQL 로그 줄의 로거 이름을 적어 주세요.');
         }
       }
@@ -305,7 +305,7 @@ export const sqlLog: Feature = {
     };
 
     /**
-     * 터미널에서 가져와 목록 창을 연다 — 우클릭한 터미널(= 지금 터미널), 단축키 · 상태바로는 마지막으로 쓴 터미널.
+     * 터미널에서 가져와 목록 창을 연다 — 단축키 · 상태바로 연다. 마지막으로 쓴 터미널을 읽는다.
      * 쿼리가 없어도 창을 열어 까닭을 보인다
      */
     const pick = async () => {
