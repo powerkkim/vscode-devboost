@@ -3,7 +3,7 @@
   "displayName": "DevBoost",
   "description": "개발 편의 기능 모음 — 통합 검색(Search Everywhere), MyBatis SQL 실행, DB 스키마·테이블 정의서, JavaScript · 정규식 작업대, Git 동기화(받기 전에 원격과 비교) 등. 기능별로 켜고 끌 수 있음",
   "icon": "resources/icons/devboost.png",
-  "version": "0.38.0",
+  "version": "0.38.1",
   "publisher": "powerkkim",
   "license": "MIT",
   "repository": {
@@ -294,7 +294,7 @@
       },
       {
         "command": "devBoost.sqlLog.pick",
-        "title": "SQL 로그 — 이 터미널에서 가져오기 (터미널에 찍힌 쿼리를 골라 콘솔로)",
+        "title": "SQL 로그 — 터미널에서 가져오기 (터미널에 찍힌 쿼리를 골라 콘솔로)",
         "category": "DevBoost · DB 콘솔"
       },
       {
@@ -982,18 +982,6 @@
           "group": "2_book@2"
         }
       ],
-      "terminal/context": [
-        {
-          "command": "devBoost.sqlLog.pick",
-          "when": "config.devBoost.dbConsole.enabled && config.devBoost.dbConsole.sqlLog.enabled",
-          "group": "devboost@1"
-        },
-        {
-          "command": "devBoost.sqlLog.readSelection",
-          "when": "config.devBoost.dbConsole.enabled && config.devBoost.dbConsole.sqlLog.enabled && terminalTextSelected",
-          "group": "devboost@2"
-        }
-      ],
       "explorer/context": [
         {
           "submenu": "devBoost.gitSync.menu",
@@ -1391,7 +1379,7 @@
             "type": "boolean",
             "default": true,
             "order": 0,
-            "markdownDescription": "터미널에 찍힌 서버 로그(MyBatis `==> Preparing`, log4jdbc `jdbc.sqltiming`·`jdbc.sqlonly`, 그 밖에 SQL 로 시작하는 로그)에서 쿼리를 가져옴. 터미널 우클릭 → `SQL 로그 — 이 터미널에서 가져오기`, `Ctrl+Alt+L`, 상태바 `SQL 로그` 를 누른 그 순간에 터미널에 남아 있는 로그를 읽어 목록 창을 엶 (서버가 도는 동안에는 아무것도 하지 않음 — 로그를 엿보거나 쌓지 않음). 서버를 어떻게 띄웠든(F5 · Run · `mvn spring-boot:run` · `gradlew bootRun` · 먼저 떠 있던 서버) 같음. MyBatis 로그는 `?` 자리에 값을 채움. 목록에서 골라 DB 콘솔에 옮김 (실행은 콘솔에서 직접). 터미널에 남은 줄만 읽으므로 `terminal.integrated.scrollback` 을 넉넉히(예: 20000) — 작으면 늘릴지 물어봄. 밀려난 로그는 로그 파일을 열어 드래그하고 `SQL 로그 — 고른 로그에서 읽기`"
+            "markdownDescription": "터미널에 찍힌 서버 로그(MyBatis `==> Preparing`, log4jdbc `jdbc.sqltiming`·`jdbc.sqlonly`, 그 밖에 SQL 로 시작하는 로그)에서 쿼리를 가져옴. `Ctrl+Alt+L` 또는 상태바 `SQL 로그` 를 누른 그 순간에 터미널에 남아 있는 로그를 읽어 목록 창을 엶 (서버가 도는 동안에는 아무것도 하지 않음 — 로그를 엿보거나 쌓지 않음). 서버를 어떻게 띄웠든(F5 · Run · `mvn spring-boot:run` · `gradlew bootRun` · 먼저 떠 있던 서버) 같음. MyBatis 로그는 `?` 자리에 값을 채움. 목록에서 골라 DB 콘솔에 옮김 (실행은 콘솔에서 직접). 터미널에 남은 줄만 읽으므로 `terminal.integrated.scrollback` 을 넉넉히(예: 20000) — 작으면 늘릴지 물어봄. 밀려난 로그는 로그 파일을 열어 드래그하고 `SQL 로그 — 고른 로그에서 읽기`"
           },
           "devBoost.dbConsole.sqlLog.autoDetect": {
             "type": "boolean",
