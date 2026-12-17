@@ -26,6 +26,7 @@ import { FileIndex } from './fileIndex';
 import { SpringEntry, createSpringIndex } from './springIndex';
 import { diag } from '../../../core/diag';
 import { devBoostLog } from '../../../core/log';
+import { setRgThreads } from './rgRun';
 
 export type TabId = 'all' | 'classes' | 'files' | 'symbols' | 'mappers' | 'spring' | 'text';
 export type ResultKind = Exclude<TabId, 'all'>;
@@ -90,6 +91,29 @@ const TEXT_COLLECT_MAX = 2000;
 const ALL_TEXT_DELAY_MS = 150;
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+/**
+ * 파일이 어느 폴더에 몰려 있는지 (진단 기록용): 검색 폴더 바로 아래 폴더 이름과 파일 수, 많은 순으로 6곳.
+ * 색인이 느릴 때 빼야 할 큰 폴더(빌드 결과 · 내려받은 라이브러리 등)가 섞였는지 보려는 것
+ */
+export function topFolders(files: string[], roots: string[]): string {
+  const bases = roots.map((r) => path.normalize(r)).map((r) => (r.endsWith(path.sep) ? r : r + path.sep));
+  const count = new Map<string, number>();
+  for (const f of files) {
+    const base = bases.find((b) => f.startsWith(b));
+    const rel = base ? f.slice(base.length) : f;
+    const cut = rel.indexOf(path.sep);
+    const name = cut < 0 ? '(바로 아래 파일)' : rel.slice(0, cut);
+    count.set(name, (count.get(name) ?? 0) + 1);
+  }
+  return (
+    [...count]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 6)
+      .map(([n, c]) => `${n} ${c}`)
+      .join(', ') || '없음'
+  );
+}
 
 function config() {
   return vscode.workspace.getConfiguration('devBoost.searchEverywhere');
@@ -164,6 +188,7 @@ export class SearchService implements vscode.Disposable {
 
   constructor(context: vscode.ExtensionContext) {
     this.context = context;
+    setRgThreads(config().get<number>('rgThreads', 4));
     this.recent = new RecentFiles(context);
     this.disposables.push(this.recent);
     // 파일이 생기거나 지워지면 캐시를 버린다 (다음 검색 때 다시 수집)
@@ -206,6 +231,7 @@ export class SearchService implements vscode.Disposable {
         }
         if (e.affectsConfiguration('devBoost.searchEverywhere')) {
           globCache = undefined;
+          setRgThreads(config().get<number>('rgThreads', 4));
           invalidate();
         }
       }),
@@ -551,6 +577,7 @@ export class SearchService implements vscode.Disposable {
         })
         .then((files) => {
           listed();
+          diag.note(`파일 목록 모으기 끝 — 파일 ${files.length}개, 폴더 ${roots.length}곳, 제외 규칙 ${globs.length}개 · 많은 곳: ${topFolders(files.map((u) => u.fsPath), roots)}`);
           if (this.fileCachePromise === p) this.fileCache = files;
           return files;
         });

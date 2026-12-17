@@ -1,6 +1,7 @@
 import { spawn } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
+import { threadArgs } from './rgRun';
 
 /**
  * ripgrep(rg) 실행 모듈. vscode 모듈에 의존하지 않아서 단독 테스트가 가능하다.
@@ -189,7 +190,8 @@ const STALE_CHECK_MS = 25;
 export function runRipgrep(rgPath: string, o: RgOptions): Promise<RgMatch[]> {
   return new Promise((resolve, reject) => {
     const results: RgMatch[] = [];
-    const child = spawn(rgPath, buildArgs(o), { stdio: ['ignore', 'pipe', 'pipe'], cwd: rgCwd(o.roots) });
+    // 글 검색은 사용자가 기다리므로 색인보다 스레드를 조금 더 쓴다 (그래도 코어를 모두 쓰지는 않는다)
+    const child = spawn(rgPath, [...threadArgs(2), ...buildArgs(o)], { stdio: ['ignore', 'pipe', 'pipe'], cwd: rgCwd(o.roots) });
     let buffer = '';
     let done = false;
     let stderr = '';
@@ -321,7 +323,7 @@ export const LIST_FILES_MAX = 200000;
 /** 워크스페이스 파일 목록 (.gitignore 반영, 최대 LIST_FILES_MAX 개). 절대 경로 */
 export function listFiles(rgPath: string, roots: string[], excludeGlobs: string[], max = LIST_FILES_MAX): Promise<string[]> {
   return new Promise((resolve, reject) => {
-    const child = spawn(rgPath, buildListArgs(roots, excludeGlobs), { stdio: ['ignore', 'pipe', 'pipe'], cwd: rgCwd(roots) });
+    const child = spawn(rgPath, [...threadArgs(), ...buildListArgs(roots, excludeGlobs)], { stdio: ['ignore', 'pipe', 'pipe'], cwd: rgCwd(roots) });
     const files: string[] = [];
     let rest = '';
     let stderr = '';

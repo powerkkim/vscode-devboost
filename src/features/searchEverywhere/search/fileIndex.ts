@@ -2,6 +2,7 @@ import { spawn } from 'child_process';
 import * as path from 'path';
 import { rgCwd } from './ripgrep';
 import { diag } from '../../../core/diag';
+import { inTurn, threadArgs } from './rgRun';
 
 /**
  * rg 한 번으로 만드는 파일별 색인의 공통 틀 (Mapper·Spring 탭이 같이 쓴다. vscode 모듈에 의존하지 않음).
@@ -23,8 +24,11 @@ export interface FileIndexSpec<E> {
 }
 
 export function runRgText(rgPath: string, args: string[], cwd?: string): Promise<string> {
-  const end = diag.start('rg 실행 (mapper · Spring 색인)');
-  return runRgTextRaw(rgPath, args, cwd).finally(end);
+  // 색인용 rg 는 한 번에 하나씩, 스레드 수를 제한해서 (컴퓨터를 독차지하지 않게)
+  return inTurn(() => {
+    const end = diag.start('rg 실행 (mapper · Spring 색인)');
+    return runRgTextRaw(rgPath, [...threadArgs(), ...args], cwd).finally(end);
+  });
 }
 
 function runRgTextRaw(rgPath: string, args: string[], cwd?: string): Promise<string> {
@@ -42,10 +46,15 @@ export class FileIndex<E> {
   private byFile = new Map<string, E[]>();
   private key = '';
   private roots: string[] = [];
+  /** ensure() 에 받은 그대로 (전체를 다시 만들 때 쓴다) */
+  private rawRoots: string[] = [];
+  private excludes: string[] = [];
   private building: Promise<void> | undefined;
   private buildId = 0;
   private pending = new Set<string>();
   private timer: ReturnType<typeof setTimeout> | undefined;
+  /** 예약을 처음 건 시각 */
+  private firstAt = 0;
   private flushing: Promise<void> | undefined;
   private all: E[] | undefined;
   ready = false;
@@ -56,6 +65,12 @@ export class FileIndex<E> {
   onChange: (() => void) | undefined;
 
   static BATCH_MS = 300;
+  /** 모인 파일이 이보다 많으면 몰려드는 변경(git pull · checkout)으로 보고, 잠잠해질 때까지 기다린다 */
+  static BURST = 20;
+  static QUIET_MS = 2000;
+  static MAX_WAIT_MS = 30000;
+  /** 한 번에 바뀐 파일이 이보다 많으면 전체를 다시 만든다 (파일을 rg 인자로 넘기므로 명령줄 길이에도 한계가 있다) */
+  static MAX_BATCH = 200;
 
   constructor(
     private readonly rgPath: string,
@@ -68,6 +83,8 @@ export class FileIndex<E> {
     if (key !== this.key) {
       this.key = key;
       this.roots = roots.map((r) => path.normalize(r));
+      this.rawRoots = roots;
+      this.excludes = excludeGlobs;
       this.ready = false;
       const id = ++this.buildId;
       const started = Date.now();
@@ -110,12 +127,21 @@ export class FileIndex<E> {
     if (changed) this.changed();
   }
 
+  /** 몇 개 안 되는 변경은 BATCH_MS 뒤에, 많이 몰려들면 잠잠해질 때까지 미룬다 (ClassIndex.schedule 과 같은 규칙) */
   private schedule() {
-    if (this.timer) return;
+    const burst = this.pending.size > FileIndex.BURST;
+    if (this.timer) {
+      if (!burst) return;
+      clearTimeout(this.timer);
+    }
+    const now = Date.now();
+    if (!this.firstAt) this.firstAt = now;
+    const wait = burst ? Math.max(0, Math.min(FileIndex.QUIET_MS, this.firstAt + FileIndex.MAX_WAIT_MS - now)) : FileIndex.BATCH_MS;
     this.timer = setTimeout(() => {
       this.timer = undefined;
+      this.firstAt = 0;
       void this.flush();
-    }, FileIndex.BATCH_MS);
+    }, wait);
   }
 
   /** 예약된 갱신 처리 (테스트에서 직접 부를 수 있음). 처리가 겹치지 않게 차례로 */
@@ -124,6 +150,12 @@ export class FileIndex<E> {
     if (!this.ready || !this.pending.size) return [];
     const files = [...this.pending];
     this.pending.clear();
+    if (files.length > FileIndex.MAX_BATCH) {
+      diag.note(`바뀐 파일 ${files.length}개 → ${this.spec.name} 색인 전체 다시 만듦`);
+      this.key = '';
+      await this.ensure(this.rawRoots, this.excludes).catch(() => undefined);
+      return [];
+    }
     const id = this.buildId;
     const started = Date.now();
     diag.count(`${this.spec.name} 색인 부분 갱신 파일`, files.length);
