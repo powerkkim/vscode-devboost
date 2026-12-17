@@ -226,13 +226,19 @@ export function layoutSql(sql: string): string {
 
 /** 줄 머리의 시각. 2026-11-10 12:00:00 · 12:00:00.123 · 20170202 20:37:02.037 · [2026-11-10T… */
 const TIME_HEAD = /^\s*\[?(?:\d{2,4}[-/.:]\d{2}|\d{6,8}[ T_-]\d{2}:\d{2})/;
-/** 줄 머리의 로그 수준 (뒤에 글이 이어질 때만 — SQL 의 INFO, 같은 칼럼 줄과 구분) */
-const LEVEL_HEAD = /^\s*(?:\[\s*)?(?:TRACE|DEBUG|INFO|WARN|ERROR|FATAL)\]?\s+\S/;
+const LEVELS = 'TRACE|DEBUG|INFO|WARNING|WARN|ERROR|FATAL';
+/** 줄 머리의 로그 수준 (뒤에 글이 이어질 때만 — SQL 의 INFO, 같은 칼럼 줄과 구분). "DEBUG …" · "[DEBUG] …" · "DEBUG: …" */
+const LEVEL_HEAD = new RegExp(String.raw`^\s*(?:\[\s*)?(?:${LEVELS})(?:\]|:)?\s+\S`);
+/** 시각 없이 스레드나 경과 시간으로 시작하는 머리: "[http-nio-8080-exec-1] DEBUG …" · "12345 [main] DEBUG …" */
+const BRACKET_HEAD = new RegExp(String.raw`^\s*(?:\d+\s+)?(?:\[[^\]]{1,80}\]\s*){1,3}(?:${LEVELS})\b`);
 
 /** 로그 한 건이 시작하는 줄인가 (시각이나 로그 수준으로 시작) */
 function isLogHead(line: string): boolean {
-  return TIME_HEAD.test(line) || LEVEL_HEAD.test(line) || line.startsWith('Hibernate: ') || line === 'Hibernate:';
+  return TIME_HEAD.test(line) || LEVEL_HEAD.test(line) || BRACKET_HEAD.test(line) || line.startsWith('Hibernate: ') || line === 'Hibernate:';
 }
+
+/** 로그가 아닌 다른 출력의 시작 (예외 · 스택 · 셸 프롬프트) — 여러 줄 SQL 덩어리는 여기서 끝난다 */
+const OTHER_OUTPUT = /^\s*(?:at\s+[\w$.<>]+\(|Caused by:|\.\.\. \d+ (?:more|common frames)|(?:[a-z_][\w$]*\.)+[A-Z][\w$]*(?:Exception|Error)\b)|^PS [A-Za-z]:\\|^[A-Za-z]:\\[^>|]*>/;
 
 /** 새 로그 줄의 시작인가 (시각·로그 수준·예외 줄). 아니면 터미널 폭에서 잘려 넘어온 앞 줄의 나머지로 본다 */
 function startsRecord(line: string): boolean {
@@ -291,8 +297,10 @@ function mapperOf(prefix: string): string {
 
 /** log4jdbc 로그의 시작: 로거 이름(jdbc.sqltiming / 줄여서 j.sqltiming) 뒤에 호출 위치나 SQL 이 온다 */
 const JDBC_HEAD = /^(.*?)(?:\bjdbc|\bj)\.(sqltiming|sqlonly)\b\s*(?:[-:|]+\s?)?(.*)$/;
+/** log4jdbc 의 쿼리가 아닌 로거: jdbc.audit · jdbc.resultset · jdbc.resultsettable · jdbc.connection */
+const JDBC_OTHER = /(?:\bjdbc|\bj)\.(?:audit|resultset|resultsettable|connection)\b/;
 /** log4jdbc 가 SQL 뒤에 붙이는 꼬리 */
-const JDBC_TAIL = /\{(executed in|FAILED after) (\d+) msec\}\s*$/;
+const JDBC_TAIL = /\{(executed in|FAILED after) (\d+) (?:msec|ms)\}\s*$/;
 /** 호출 위치 줄. 예: sun.reflect.NativeMethodAccessorImpl.invoke0(null:-2) */
 const CALL_SITE = /^\s*[\w.$<>]+\([^()]*\)\s*$/;
 
@@ -329,7 +337,9 @@ function tidyBlock(lines: string[]): string {
   if (indent !== Infinity && indent > 0) {
     for (let i = first; i < ls.length; i++) ls[i] = ls[i].slice(Math.min(indent, ls[i].length - ls[i].trimStart().length));
   }
-  return ls.join('\n').replace(/;\s*$/, '');
+  const text = ls.join('\n');
+  // PL/SQL 블록(BEGIN … END;)의 끝 ; 은 문장의 일부라 남긴다
+  return /^\s*(?:begin|declare)\b/i.test(text) ? text.replace(/\s+$/, '') : text.replace(/;\s*$/, '');
 }
 
 /** 붙잡아 두는 줄·짝 없는 Preparing 의 상한 (로그가 끝없이 와도 메모리가 늘지 않게) */
@@ -339,24 +349,91 @@ const MAX_OPEN = 50;
 type Source = 'mybatis' | 'sqlonly' | 'sqltiming' | 'generic' | 'custom';
 type BlockKind = Exclude<Source, 'mybatis'>;
 
-const VERB = String.raw`(?:select|insert\s+into|update|delete|merge\s+into|with)\b`;
+const VERB = String.raw`(?:(?:select|insert\s+into|update|delete|merge\s+into|with|call|begin|declare)\b|\{\s*(?:\?\s*=\s*)?call\b)`;
 /**
  * 로그 줄에서 내용이 SQL 로 시작하는 자리: 구분자(: - ] > |) 뒤나 줄 머리, 앞에 번호·주석이 있어도 된다.
  * 공백 묶음은 그 묶음의 첫 칸에서만 본다 — 공백이 길게 이어진 줄에서 칸마다 다시 훑어 느려지지 않게
  */
 const SQL_IN_HEAD = new RegExp(String.raw`(?:^|[:\-\]>|]\s+|(?<!\s)\s{2,})(?:\d+\.\s+)?((?:\/\*.*?\*\/\s*)*${VERB}.*)$`, 'i');
-/** 내용 없이 끝난 로그 줄 (SQL 이 다음 줄부터 찍힌다) */
-const EMPTY_HEAD = /(?:[:\-|>]\s*|\]\s*)$/;
 /** 덩어리의 첫 줄이 SQL 로 시작하는가 */
 const SQL_FIRST = new RegExp(String.raw`^\s*(?:\d+\.\s+)?(?:\/\*.*?\*\/\s*)*(?:${VERB}|\/\*)`, 'i');
 
 /** 문장 모양까지 SQL 인가 ("Update done for user" 같은 평범한 로그를 거른다) */
 function looksLikeSql(text: string): boolean {
   const t = text.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/--[^\n]*/g, ' ').trim();
-  return /^(?:select\b[\s\S]*\bfrom\s+[\w."$#(]|insert\s+into\s+[\w."$#]+\s*(?:\(|values\b|select\b)|update\s+[\w."$#]+(?:\s+\w+)?\s+set\s+[\w."$#]+\s*=|delete\s+from\s+[\w."$#]+(?:\s|$)|merge\s+into\s+[\w."$#]+|with\s+[\w"$#]+(?:\s*\([^)]*\))?\s+as\s*\()/i.test(
+  return /^(?:select\b[\s\S]*\bfrom\s+[\w."$#(]|insert\s+into\s+[\w."$#]+\s*(?:\(|values\b|select\b)|update\s+[\w."$#]+(?:\s+\w+)?\s+set\s+[\w."$#]+\s*=|delete\s+from\s+[\w."$#]+(?:(?:\s+(?:as\s+)?\w+)?\s+where\b|\s*;?$)|merge\s+into\s+[\w."$#]+|with\s+[\w"$#]+(?:\s*\([^)]*\))?\s+as\s*\(|call\s+[\w"$#]*[._][\w."$#]*\s*(?:\([\s\S]*\))?\s*;?$|\{\s*(?:\?\s*=\s*)?call\s+[\w."$#]+|begin\b[\s\S]*;[\s\S]*\bend\b[\s;\/]*$|declare\b[\s\S]*\bbegin\b[\s\S]*;[\s\S]*\bend\b[\s;\/]*$)/i.test(
     t
   );
 }
+
+/** 줄에 SQL 동사가 있기는 한가 (없으면 더 보지 않는다) */
+const VERB_QUICK = /\b(?:select|insert|update|delete|merge|with|call|begin|declare)\b/i;
+/** 구분자 없이 낱말 뒤에 바로 붙은 SQL: 공백 한 칸 · 탭 · 여는 괄호([ ( " ') · = (sql=SELECT …) 뒤 */
+const SQL_LOOSE = new RegExp(String.raw`(\s|[\[("'=])((?:\/\*.*?\*\/\s*)*${VERB})`, 'gi');
+const CLOSER: Record<string, string> = { '[': ']', '(': ')', '"': '"', "'": "'" };
+
+/**
+ * SQL 바로 앞 낱말이 쿼리 id · 로거 · 표지처럼 보이는가 — "Please select item from list" 같은 문장 속 낱말과 구분한다.
+ * 점 · 밑줄이 있거나(UserMapper.selectUser), 낙타 표기(selectUser), 대문자만(SQL · DEBUG), 구분 기호로 끝나거나, sql · query · statement
+ */
+function idLike(word: string): boolean {
+  return /[._$]/.test(word) || /[a-z][A-Z]/.test(word) || /^[A-Z0-9]+$/.test(word) || /[\])"'}>:|=-]$/.test(word) || /^(?:sql|query|statement|stmt)$/i.test(word);
+}
+
+/** 글의 마지막 낱말 (뒤에서부터 센다 — 긴 줄에서도 빠르게) */
+function lastWord(text: string): string {
+  let end = text.length;
+  while (end > 0 && text.charCodeAt(end - 1) <= 32) end--;
+  let start = end;
+  while (start > 0 && text.charCodeAt(start - 1) > 32) start--;
+  return text.slice(start, end);
+}
+
+/**
+ * 구분자(: - 등)가 없어도 로그 줄 안에서 SQL 이 시작하는 자리를 찾는다.
+ *   … UserMapper.selectUser SELECT * FROM …      (쿼리 id 뒤에 바로)
+ *   … Executing prepared SQL statement [select …]  (괄호 안 — 닫는 괄호는 끝에서 뗀다)
+ */
+function looseSql(line: string): { text: string; head: string; close?: string } | undefined {
+  if (!VERB_QUICK.test(line)) return undefined;
+  SQL_LOOSE.lastIndex = 0;
+  for (let m = SQL_LOOSE.exec(line); m; m = SQL_LOOSE.exec(line)) {
+    const assign = m[1] === '=';
+    const open = assign || /\s/.test(m[1]) ? '' : m[1];
+    const head = line.slice(0, m.index);
+    const word = lastWord(head);
+    // 따옴표 · 둥근 괄호 안의 SQL 은 그 줄에서 닫힐 때만 (메서드 호출 로그의 인자 같은 것을 거른다)
+    const closed = !open || open === '[' || line.trimEnd().endsWith(CLOSER[open]);
+    if (closed && (assign || open === '[' || (word && idLike(word)))) return { text: line.slice(m.index + 1), head, close: open ? CLOSER[open] : undefined };
+    SQL_LOOSE.lastIndex = m.index + 1;
+  }
+  return undefined;
+}
+
+/** "Query ID : UserMapper.selectUser" · "queryId=selectUser" · "sqlId selectUser" — 표지 뒤의 쿼리 id (구분자는 있어도 없어도) */
+const ID_LABEL = /(?:query|sql|statement|stmt|mapper|mybatis)[\s_-]*id\b\s*[:=>\-\]|]*\s*["'[(]?([A-Za-z_$][\w.$-]{1,150})/i;
+/** 표지가 있을 만한 줄인가 (빠른 확인) */
+const ID_QUICK = /id\b/i;
+/** 줄 끝(SQL 바로 앞)의 "…Class.method" — 뒤에 구분자가 있어도 없어도 */
+const ID_TAIL = /^[[("']?((?:[A-Za-z_$][\w$]*\.)*[A-Z][\w$]*\.[a-z_$][\w$]*)[\])"']?$/;
+
+/** 쿼리 id 를 목록 이름으로: 패키지를 떼고 Class.method 만 */
+function shortId(id: string): string {
+  const parts = id.replace(/[.\-]+$/, '').split('.');
+  return parts.length > 2 ? parts.slice(-2).join('.') : parts.join('.');
+}
+
+/** 로그 줄의 머리(SQL 앞부분)에서 쿼리 id 를 찾는다 (없으면 '') */
+function idHint(head: string): string {
+  const label = ID_QUICK.test(head) ? ID_LABEL.exec(head) : null;
+  if (label) return shortId(label[1]);
+  // 끝의 구분자(: - | > ] =)를 떼고 마지막 낱말만 본다
+  const tail = ID_TAIL.exec(lastWord(head.replace(/[\s:\-|>=]+$/, '')));
+  return tail ? shortId(tail[1]) : '';
+}
+
+/** 쿼리 id 표지 줄과 그 SQL 사이에 올 수 있는 줄 수 (이보다 멀면 다른 쿼리로 본다) */
+const HINT_LINES = 40;
 
 /** 값이 안 채워진 ? 가 있는가 (따옴표·주석 안은 빼고) */
 function hasPlaceholder(sql: string): boolean {
@@ -372,9 +449,12 @@ export class LogReader {
   /** 아직 다음 줄을 기다리는 "==>" 줄 (터미널 폭에서 잘린 나머지가 이어질 수 있어서) */
   private held: string | undefined;
   /** 읽는 중인 여러 줄 SQL 덩어리 (log4jdbc, 또는 SQL 로 시작하는 로그) */
-  private block: { kind: BlockKind; thread: string; lines: string[]; size: number; needSql?: boolean; at?: number } | undefined;
+  private block: { kind: BlockKind; thread: string; lines: string[]; size: number; needSql?: boolean; at?: number; head?: string; close?: string } | undefined;
   /** 열쇠 → Preparing 의 SQL */
-  private open = new Map<string, { sql: string; mapper: string }>();
+  private open = new Map<string, { sql: string; mapper: string; thread: string; at?: number }>();
+  /** 스레드 → 방금 본 쿼리 id 표지("Query ID : …")와 그 줄 번호 — 뒤따르는 SQL 의 이름으로 쓴다 */
+  private hints = new Map<string, { id: string; line: number }>();
+  private lineNo = 0;
   /** 열쇠 → 방금 내보낸 쿼리 (Total 이 오면 건수를 적는다) */
   private last = new Map<string, LoggedQuery>();
   /** 스레드 → 그 스레드에서 방금 내보낸 쿼리와, 그 쿼리를 본 로그 종류 (같은 실행의 다른 로그를 한 건으로 합친다) */
@@ -459,18 +539,23 @@ export class LogReader {
     this.release(out);
     // 꼬리({executed in …})가 없는 덩어리는 다음 로그가 와야 끝난다 → 로그가 멈췄으면 여기서 끝낸다
     if (this.block && this.block.kind !== 'sqltiming') this.finishBlock(out);
+    // 값 줄(Parameters)이 끝내 오지 않은 Preparing — SQL 그대로 내보낸다
+    for (const key of [...this.open.keys()]) this.emitPrepared(key, out);
     return out;
   }
 
   private line(line: string, out: LoggedQuery[]) {
+    this.lineNo++;
+    const head = isLogHead(line);
+    if (this.block?.needSql && head) this.block = undefined; // SQL 없이 다음 로그가 옴 (가장 흔한 경우)
     if (this.block) {
-      const tail = JDBC_TAIL.exec(line);
+      const tail = line.indexOf('}') < 0 ? null : JDBC_TAIL.exec(line);
       if (tail) {
         this.block.lines.push(line.slice(0, tail.index));
         this.finishBlock(out, Number(tail[2]), tail[1] !== 'executed in');
         return;
       }
-      if (!isLogHead(line) && !line.includes('==>') && !line.includes('<==') && this.block.size < MAX_LINE) {
+      if (!head && !line.includes('==>') && !line.includes('<==') && this.block.size < MAX_LINE && !OTHER_OUTPUT.test(line)) {
         if (this.block.needSql) {
           // 내용 없이 끝난 로그 줄 다음: 첫 줄이 SQL 로 시작해야 쿼리로 본다 (표·예외 줄 같은 다른 출력이면 그만둔다)
           if (!line.trim() || CALL_SITE.test(line)) return;
@@ -484,7 +569,7 @@ export class LogReader {
         this.block.size += line.length;
         return;
       }
-      this.finishBlock(out); // 다음 로그가 시작됨 (꼬리가 없는 덩어리, 또는 꼬리를 못 본 sqltiming)
+      this.finishBlock(out); // 다음 로그나 다른 출력(예외 · 프롬프트)이 시작됨 (꼬리가 없는 덩어리, 또는 꼬리를 못 본 sqltiming)
     }
     if (this.held !== undefined && !startsRecord(line) && this.held.length < MAX_LINE) {
       this.held += line; // 폭에서 잘린 줄의 나머지
@@ -496,11 +581,11 @@ export class LogReader {
       return;
     }
     if (line.includes('<==')) {
-      this.total(line);
+      this.total(line, out);
       return;
     }
     const j = line.indexOf('.sql') < 0 ? null : JDBC_HEAD.exec(line);
-    if (j && isLogHead(line)) {
+    if (j && head) {
       this.block = { kind: j[2] as 'sqlonly' | 'sqltiming', thread: threadOf(j[1]), lines: [], size: 0, at: logTimeOf(line) };
       const rest = j[3];
       const tail = JDBC_TAIL.exec(rest);
@@ -513,7 +598,7 @@ export class LogReader {
       }
       return;
     }
-    if (!isLogHead(line)) return;
+    if (!head) return;
     const thread = threadOf(line);
     if (this.request(line, thread)) return;
     const logAt = logTimeOf(line);
@@ -526,14 +611,34 @@ export class LogReader {
       if (rest.trim() && !CALL_SITE.test(rest)) this.inline(rest, out);
       return;
     }
+    // 쿼리 id 표지 줄("Query ID : …")은 기억해 두었다가 같은 스레드의 다음 SQL 에 이름으로 붙인다
+    if (ID_QUICK.test(line)) {
+      const label = ID_LABEL.exec(line);
+      if (label) {
+        this.hints.delete(thread);
+        this.hints.set(thread, { id: shortId(label[1]), line: this.lineNo });
+        if (this.hints.size > MAX_OPEN) this.hints.delete(this.hints.keys().next().value as string);
+      }
+    }
     if (!this.auto) return;
+    // log4jdbc 의 다른 로거(호출 기록 · 결과 표 · 연결)는 쿼리가 아니다
+    if (line.indexOf('.') >= 0 && JDBC_OTHER.test(line)) return;
     const m = SQL_IN_HEAD.exec(line);
     if (m) {
-      this.block = { kind: 'generic', thread, lines: [], size: 0, at: logAt };
+      this.block = { kind: 'generic', thread, lines: [], size: 0, at: logAt, head: line.slice(0, line.length - m[1].length) };
       this.inline(m[1], out);
-    } else if (EMPTY_HEAD.test(line)) {
-      this.block = { kind: 'generic', thread, lines: [], size: 0, needSql: true, at: logAt };
+      return;
     }
+    // 구분자 없이 쿼리 id · 로거 뒤에 바로 붙은 SQL, 괄호 안의 SQL
+    const loose = looseSql(line);
+    if (loose) {
+      this.block = { kind: 'generic', thread, lines: [], size: 0, at: logAt, head: loose.head, close: loose.close };
+      this.inline(loose.text, out);
+      return;
+    }
+    // SQL 이 다음 줄부터 찍히는 로그: 머리 줄이 무엇으로 끝나든(쿼리 id 뒤에 ":" 가 없어도) 다음 줄이 SQL 로 시작하면 쿼리로 읽는다
+    // (이름은 SQL 이 실제로 왔을 때 머리 줄에서 찾는다 — 대부분의 줄은 SQL 이 뒤따르지 않으므로)
+    this.block = { kind: 'generic', thread, lines: [], size: 0, needSql: true, at: logAt, head: line };
   }
 
   /** 로그 줄에 같이 찍힌 SQL 첫 줄을 덩어리에 넣는다 (같은 줄에 꼬리까지 있으면 거기서 끝) */
@@ -548,11 +653,17 @@ export class LogReader {
     const b = this.block;
     this.block = undefined;
     if (!b) return;
-    const sql = tidyBlock(b.lines);
+    let sql = tidyBlock(b.lines);
+    if (b.close && sql.endsWith(b.close)) sql = sql.slice(0, -1).replace(/[;\s]+$/, '');
     if (!sql || (b.kind === 'generic' && !looksLikeSql(sql))) return;
     const unbound = hasPlaceholder(sql);
+    // 이름: 이 로그 줄의 쿼리 id, 없으면 같은 스레드에서 조금 전에 본 "Query ID …" 표지
+    const pending = this.hints.get(b.thread);
+    if (pending) this.hints.delete(b.thread);
+    const name = (b.head ? idHint(b.head) : '') || (pending && this.lineNo - pending.line <= HINT_LINES ? pending.id : '');
     const prev = this.byThread.get(b.thread);
     if (prev && !prev.seen.has(b.kind) && sameHead(prev.q.sql, sql)) {
+      if (name && !prev.q.mapper) prev.q.mapper = name;
       // 같은 실행을 다른 로그가 먼저 알려 줌 → 한 건으로. 값이 들어 있는 쪽의 SQL 을 남긴다
       // (둘 다 값이 있으면 나중 것 — log4jdbc 처럼 실제로 실행된 글)
       prev.seen.add(b.kind);
@@ -565,7 +676,7 @@ export class LogReader {
       if (failed) prev.q.failed = true;
       return;
     }
-    const q: LoggedQuery = { sql, mapper: '', time: this.now() };
+    const q: LoggedQuery = { sql, mapper: name, time: this.now() };
     if (b.at !== undefined) q.at = b.at;
     if (unbound) q.unbound = true;
     if (ms !== undefined) q.ms = ms;
@@ -587,14 +698,14 @@ export class LogReader {
     const line = this.held;
     this.held = undefined;
     if (line === undefined) return;
-    const m = /^(.*?)==>\s*(Preparing|Parameters):\s?(.*)$/.exec(line);
+    const m = /^(.*?)==>\s*(Preparing|Parameters)\b\s*:?\s?(.*)$/i.exec(line);
     if (!m) return;
     const key = prefixKey(m[1]);
-    if (m[2] === 'Preparing') {
+    if (m[2].toLowerCase() === 'preparing') {
       const sql = m[3].trim();
       if (!sql) return;
-      this.open.delete(key);
-      this.open.set(key, { sql, mapper: mapperOf(m[1]) });
+      this.emitPrepared(key, out); // 앞의 Preparing 이 값 줄 없이 끝남
+      this.open.set(key, { sql, mapper: mapperOf(m[1]), thread: threadOf(m[1]), at: logTimeOf(line) });
       if (this.open.size > MAX_OPEN) this.open.delete(this.open.keys().next().value as string);
       return;
     }
@@ -626,10 +737,27 @@ export class LogReader {
     out.push(q);
   }
 
-  private total(line: string) {
-    const m = /^(.*?)<==\s*(?:Total|Updates):\s*(\d+)/.exec(line);
+  /** 값 줄(Parameters) 없이 끝난 Preparing 을 SQL 그대로 내보낸다 (값이 없는 쿼리이거나, 값 줄을 찍지 않는 설정) */
+  private emitPrepared(key: string, out: LoggedQuery[]) {
+    const prep = this.open.get(key);
+    if (!prep) return;
+    this.open.delete(key);
+    const q: LoggedQuery = { sql: prep.sql.replace(/;\s*$/, ''), mapper: prep.mapper, time: this.now() };
+    if (prep.at !== undefined) q.at = prep.at;
+    if (hasPlaceholder(q.sql)) q.unbound = true;
+    this.last.delete(key);
+    this.last.set(key, q);
+    if (this.last.size > MAX_OPEN) this.last.delete(this.last.keys().next().value as string);
+    this.remember(prep.thread, q, 'mybatis');
+    out.push(q);
+  }
+
+  private total(line: string, out: LoggedQuery[]) {
+    const m = /^(.*?)<==\s*(?:Total|Updates)\b\s*:?\s*(\d+)/i.exec(line);
     if (!m) return;
-    const q = this.last.get(prefixKey(m[1]));
+    const key = prefixKey(m[1]);
+    this.emitPrepared(key, out); // 값 줄 없이 결과가 먼저 옴
+    const q = this.last.get(key);
     if (q) q.rows = Number(m[2]);
   }
 }
@@ -939,6 +1067,8 @@ export function queryTitle(q: LoggedQuery): string {
   if (id) return id;
   if (q.mapper) return q.mapper;
   const bare = q.sql.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/--[^\n]*/g, ' ');
+  const call = /^\s*\{?\s*(?:\?\s*=\s*)?call\s+([\w.$#"]+)/i.exec(bare);
+  if (call) return `CALL ${call[1]}`;
   const verb = /^\s*([A-Za-z]+)/.exec(bare)?.[1].toUpperCase() ?? 'SQL';
   const table =
     verb === 'UPDATE'

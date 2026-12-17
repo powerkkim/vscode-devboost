@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.38.3 - 2026-12-17
+- **SQL 로그: 로그 모양을 덜 가리고 읽음**
+  - 쿼리 id 뒤에 `:` 같은 구분자가 없어도 읽음 — `…UserMapper.selectUser` 다음 줄부터 SQL, 같은 줄에 바로 붙은 SQL(`UserMapper.selectUser SELECT …`), 탭으로 나뉜 로그
+  - 로그 줄의 쿼리 id(`Class.method`)와 `Query ID : …` · `queryId=…` · `sqlId …` 표지를 목록 이름으로 (표지와 SQL 이 다른 로그 줄이어도 같은 스레드면 붙임)
+  - 시작: 스레드로 시작하는 머리(`[http-nio-8080-exec-1] DEBUG …`), `[DEBUG]` · `DEBUG:` 수준 표기, 괄호 안의 SQL(`Executing prepared SQL statement [select …]`), `sql=SELECT …`, 프로시저 호출(`CALL …` · `{call …}`), PL/SQL 블록(`BEGIN … END;`)
+  - 끝: 예외 · 스택 · 셸 프롬프트가 나오면 SQL 을 거기서 끝냄 (전에는 SQL 뒤에 딸려 들어감), log4jdbc 꼬리 `{executed in N ms}` 도 인식
+  - MyBatis: `Preparing` · `Parameters` 뒤의 `:` 가 없어도, 값 줄(`Parameters`)이 없어도 읽음
+  - log4jdbc 의 호출 기록 · 결과 표 로거(`jdbc.audit` · `jdbc.resultset…` · `jdbc.connection`)는 쿼리로 보지 않음
+
 ## 0.38.2 - 2026-12-17
 - **진단 기록** — 느려질 때(예: `git pull` 직후) DevBoost 가 원인인지 숫자로 확인
   - 명령 `DevBoost: 진단 기록 켜기 / 끄기` (설정 `devBoost.diagnostics.enabled`, 기본 꺼짐). 켜져 있는 동안 상태바에 `진단 기록 중`
