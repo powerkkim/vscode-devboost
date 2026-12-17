@@ -2,6 +2,7 @@ import { spawn } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import { rgCwd } from './ripgrep';
+import { diag } from '../../../core/diag';
 
 /**
  * 프로젝트 심볼 색인. 언어 서버 없이 rg 로 선언 줄만 모아 메모리에 둔다.
@@ -236,6 +237,11 @@ export function destructuredNames(inner: string): string[] {
 
 /** rg 를 돌려 출력 전체를 받는다. isStale() 이 true 가 되면 끊고 undefined */
 function runRg(rgPath: string, args: string[], isStale?: () => boolean, cwd?: string): Promise<string | undefined> {
+  const end = diag.start('rg 실행 (클래스 색인)');
+  return runRgRaw(rgPath, args, isStale, cwd).finally(end);
+}
+
+function runRgRaw(rgPath: string, args: string[], isStale?: () => boolean, cwd?: string): Promise<string | undefined> {
   return new Promise((resolve, reject) => {
     const child = spawn(rgPath, args, { stdio: ['ignore', 'pipe', 'ignore'], cwd });
     const chunks: string[] = [];
@@ -339,6 +345,8 @@ export class ClassIndex {
         this.all = undefined;
         this.ready = true;
         this.lastBuildMs = Date.now() - started;
+        diag.time('클래스 색인 전체 만들기', this.lastBuildMs);
+        diag.note(`클래스 색인 전체 만들기 끝 — 파일 ${this.byFile.size}개 ${this.lastBuildMs}ms (메서드·필드는 이어서)`);
         this.onLog?.(`[색인] 클래스 ${this.byFile.size}개 파일 ${this.lastBuildMs}ms → 메서드·필드 이어서`);
         if (this.pending.size) this.schedule(); // 만드는 동안 바뀐 파일
         this.buildMembers(id);
@@ -430,6 +438,7 @@ export class ClassIndex {
     // .class·로그처럼 색인하지 않는 파일이 한꺼번에 바뀌었다고 전체를 다시 만들지 않게
     const relevant = paths.filter((p) => this.byFile.has(p) || hasClassExt(p) || !path.extname(p));
     if (relevant.length > ClassIndex.MAX_BATCH) {
+      diag.note(`바뀐 소스·폴더 ${relevant.length}개 (받은 경로 ${paths.length}개) → 클래스 색인 전체 다시 만듦`);
       this.onLog?.(`[색인] 바뀐 소스·폴더 ${relevant.length}개 (예: ${relevant[0]}) → 전체 다시 만듦`);
       this.key = '';
       await this.ensure(this.roots, this.excludes).catch(() => undefined);
@@ -501,6 +510,8 @@ export class ClassIndex {
       this.touchedDuringMembers.add(f);
     }
     this.all = undefined;
+    diag.time('클래스 색인 부분 갱신', Date.now() - started);
+    diag.count('클래스 색인 부분 갱신 경로', known.length + files.length + dirs.length);
     // 실제로 다시 읽은 것만 적는다 (색인 대상이 아닌 파일은 빼고)
     this.onLog?.(`[색인] 갱신 ${[...known, ...files, ...dirs].map((p) => path.basename(p)).join(', ')} ${Date.now() - started}ms`);
   }

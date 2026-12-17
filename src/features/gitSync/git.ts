@@ -1,4 +1,5 @@
 import { execFile } from 'child_process';
+import { diag } from '../../core/diag';
 
 /**
  * git 명령 실행과 출력 읽기. vscode 모듈에 의존하지 않는다 (단독 테스트 가능).
@@ -22,6 +23,7 @@ export type GitRunner = (args: string[], opts?: { timeoutMs?: number }) => Promi
 export function gitRunner(gitPath: string, cwd: string): GitRunner {
   return (args, opts) =>
     new Promise((resolve) => {
+      const end = diag.start('git 실행 (Git 동기화)');
       execFile(
         gitPath,
         ['-c', 'core.quotePath=false', ...args],
@@ -34,6 +36,7 @@ export function gitRunner(gitPath: string, cwd: string): GitRunner {
           env: { ...process.env, GIT_TERMINAL_PROMPT: '0', LANGUAGE: 'C', LC_ALL: 'C' },
         },
         (err, stdout, stderr) => {
+          end();
           const c = (err as { code?: unknown } | null)?.code;
           const code = err ? (typeof c === 'number' ? c : -1) : 0;
           const bytes = Buffer.isBuffer(stdout) ? stdout : Buffer.from(stdout ?? '');

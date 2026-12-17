@@ -298,6 +298,18 @@ Controller(Java) 파일의 `@GetMapping` · `@PostMapping` 같은 매핑 메서�
 - **우클릭 `DevBoost Git`** — 탐색기 파일 · 편집기 · 편집기 탭 · 소스 제어 변경 목록에서 `원격과 비교`, 탐색기 폴더에서 `원격과 동기화 확인`(그 폴더 아래만). `Ctrl+Alt+D` 는 지금 파일을 원격과 비교
 - 상태바 `↓들어올 커밋 ↑나갈 커밋 ⚠충돌 예상` 은 확인한 때의 값입니다 (`devBoost.gitSync.statusBar`)
 
+### 진단 기록
+
+VS Code 가 느려질 때(예: `git pull` 직후) DevBoost 가 원인인지 확인합니다.
+
+1. 명령 `DevBoost: 진단 기록 켜기 / 끄기` — 상태바에 `진단 기록 중` 이 보입니다
+2. 느려지는 일을 합니다
+3. 상태바 `진단 기록 중` 을 누르면(또는 `DevBoost: 진단 보고서 열기`) 최근 30분 보고서가 새 편집기에 열립니다
+
+- 5초 구간마다: 파일 변경 이벤트 수, 색인 다시 만들기 · rg · git 에 걸린 시간, 확장 호스트 지연(1초 타이머가 밀린 시간) · CPU, 컴퓨터 전체 CPU
+- 지연이 큰데 DevBoost 가 한 일이 없으면 다른 확장, 확장 호스트 CPU 는 낮은데 전체 CPU 가 높으면 확장 호스트 밖의 프로세스(rg · git · Java 언어 서버 · 백신 등)
+- 꺼 두면 횟수만 세고 타이머 · 출력은 없습니다. 확인이 끝나면 꺼 두세요
+
 ## 설치
 
 [Releases](https://github.com/powerkkim/vscode-devboost/releases)에서 `devboost-x.y.z.vsix`를 받아

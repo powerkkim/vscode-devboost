@@ -347,7 +347,86 @@ test('설정 낱말: 그 낱말이 있는 로그 줄부터 다음 로그 줄 전
     '12:00:00.003 [exec-1] INFO c.e.App - bye\n';
   assert.deepStrictEqual(readWith(text, { auto: false, keywords: ['SQL_LOG ▶'] }).map((q) => q.sql), ['[selectA] 3ms\nSELECT A\n  FROM TB_A']);
   assert.deepStrictEqual(readWith(text, { auto: false }).map((q) => q.sql), []);
-  assert.deepStrictEqual(readWith(text, {}).map((q) => q.sql), ['SELECT B FROM TB_B']);
+  // 자동: 머리 줄이 ":" 로 끝나지 않아도 다음 줄이 SQL 이면 읽는다
+  assert.deepStrictEqual(readWith(text, {}).map((q) => q.sql), ['SELECT A\n  FROM TB_A', 'SELECT B FROM TB_B']);
+});
+
+// ── 쿼리 id 뒤에 구분자가 없는 로그 · 시작과 끝
+const TS = '2026-12-17 10:00:00.123';
+const pick = (text, options) => readWith(text, options ?? {}).map((q) => [q.mapper, q.sql.replace(/\s+/g, ' ')]);
+
+test('쿼리 id 뒤에 ":" 가 없어도 읽는다 (다음 줄 SQL · 같은 줄 SQL · 탭), 이름은 Class.method', () => {
+  const want = [['UserMapper.selectUser', 'SELECT * FROM TB_USER WHERE ID = 10']];
+  const next = `${TS} INFO next\n`;
+  assert.deepStrictEqual(pick(`${TS} DEBUG [exec-1] c.e.m.UserMapper.selectUser\n    SELECT *\n      FROM TB_USER\n     WHERE ID = 10\n` + next), want);
+  assert.deepStrictEqual(pick(`${TS} DEBUG [exec-1] c.e.m.UserMapper.selectUser:\n    SELECT *\n      FROM TB_USER\n     WHERE ID = 10\n` + next), want);
+  assert.deepStrictEqual(pick(`${TS} DEBUG [exec-1] UserMapper.selectUser SELECT * FROM TB_USER WHERE ID = 10\n` + next), want);
+  assert.deepStrictEqual(pick(`${TS} DEBUG [exec-1] UserMapper.selectUser: SELECT * FROM TB_USER WHERE ID = 10\n` + next), want);
+  assert.deepStrictEqual(pick(`${TS}\tDEBUG\t[exec-1]\tUserMapper.selectUser\tSELECT * FROM TB_USER WHERE ID = 10\n` + next), want);
+  assert.deepStrictEqual(pick(`[DEBUG] ${TS} SqlLog UserMapper.selectUser\nSELECT * FROM TB_USER WHERE ID = 10\n[DEBUG] x\n`), want);
+  // 연달아 두 건
+  assert.deepStrictEqual(pick(`${TS} DEBUG [exec-1] OrderMapper.selectA\nSELECT 1 FROM TB_A\n${TS} DEBUG [exec-1] OrderMapper.selectB\nSELECT 2 FROM TB_B\n` + next), [
+    ['OrderMapper.selectA', 'SELECT 1 FROM TB_A'],
+    ['OrderMapper.selectB', 'SELECT 2 FROM TB_B'],
+  ]);
+});
+
+test('"Query ID" 표지: 구분자가 있든 없든, SQL 이 같은 로그든 다음 로그 줄이든 이름으로 붙는다', () => {
+  const want = [['UserMapper.selectUser', 'SELECT * FROM TB_USER WHERE ID = 10']];
+  const next = `${TS} INFO next\n`;
+  assert.deepStrictEqual(pick(`${TS} DEBUG [exec-1] SqlLog - Query ID : com.x.UserMapper.selectUser\n${TS} DEBUG [exec-1] SqlLog - SELECT * FROM TB_USER WHERE ID = 10\n` + next), want);
+  assert.deepStrictEqual(pick(`${TS} DEBUG [exec-1] SqlLog - QueryId UserMapper.selectUser\nSELECT * FROM TB_USER\n WHERE ID = 10\n` + next), want);
+  assert.deepStrictEqual(pick(`${TS} DEBUG [exec-1] Interceptor sqlId=com.x.UserMapper.selectUser\n${TS} DEBUG [exec-1] Interceptor sql=SELECT * FROM TB_USER WHERE ID = 10\n` + next), want);
+  // 다른 스레드의 표지는 붙지 않는다
+  assert.deepStrictEqual(pick(`${TS} DEBUG [exec-2] SqlLog - Query ID : A.b\n${TS} DEBUG [exec-1] SqlLog - SELECT * FROM TB_USER WHERE ID = 10\n` + next), [['', 'SELECT * FROM TB_USER WHERE ID = 10']]);
+});
+
+test('MyBatis: 구분자가 없거나 ":" 가 빠져도, 값 줄(Parameters)이 없어도 읽는다', () => {
+  const H = `${TS} [exec-1] DEBUG c.e.m.UserMapper.selectUser `;
+  assert.deepStrictEqual(pick(H + '==>  Preparing: SELECT * FROM TB_USER WHERE ID = ?\n' + H + '==> Parameters: 10(Integer)\n'), [['UserMapper.selectUser', 'SELECT * FROM TB_USER WHERE ID = 10']]);
+  assert.deepStrictEqual(pick(H + '- ==>  Preparing SELECT * FROM TB_USER WHERE ID = ?\n' + H + '- ==> Parameters 10(Integer)\n'), [['UserMapper.selectUser', 'SELECT * FROM TB_USER WHERE ID = 10']]);
+  // 값 줄 없이 결과가 옴 → SQL 그대로, 건수도 붙는다
+  const got = readWith(H + '- ==>  Preparing: SELECT * FROM TB_USER\n' + H + '- <==      Total: 3\n', {});
+  assert.deepStrictEqual(got.map((q) => [q.sql, q.rows, q.unbound]), [['SELECT * FROM TB_USER', 3, undefined]]);
+  // 값 줄 없이 다음 Preparing · 끝 → ? 가 남은 채로 (unbound)
+  const two = readWith(H + '- ==>  Preparing: SELECT 1 FROM TB_A WHERE ID = ?\n' + H + '- ==>  Preparing: SELECT 2 FROM TB_B\n', {});
+  assert.deepStrictEqual(two.map((q) => [q.sql, q.unbound]), [['SELECT 1 FROM TB_A WHERE ID = ?', true], ['SELECT 2 FROM TB_B', undefined]]);
+});
+
+test('시작: 스레드로 시작하는 머리 · 괄호 안의 SQL · 프로시저 호출 · PL/SQL 블록', () => {
+  const next = `${TS} INFO x\n`;
+  assert.deepStrictEqual(pick('[http-nio-8080-exec-1] DEBUG SqlLog - SELECT * FROM TB_USER\n WHERE ID = 1\n[http-nio-8080-exec-1] INFO x\n'), [['', 'SELECT * FROM TB_USER WHERE ID = 1']]);
+  assert.deepStrictEqual(pick(`${TS} DEBUG 1 --- [exec-1] o.s.jdbc.core.JdbcTemplate : Executing prepared SQL statement [select id from tb_user where id = ?]\n`).map((x) => x[1]), ['select id from tb_user where id = ?']);
+  assert.deepStrictEqual(pick(`${TS} DEBUG [exec-1] o.s.jdbc.core.JdbcTemplate : Executing SQL query [select id\n  from tb_user\n where id = 1]\n` + next).map((x) => x[1]), ['select id from tb_user where id = 1']);
+  assert.deepStrictEqual(pick(`${TS} DEBUG [exec-1] SqlLog - CALL PKG_USER.PROC_SAVE(10, 'a')\n` + next).map((x) => x[1]), ["CALL PKG_USER.PROC_SAVE(10, 'a')"]);
+  assert.deepStrictEqual(readWith(`${TS} DEBUG [exec-1] SqlLog -\nBEGIN\n  PKG.P(1);\nEND;\n` + next, {}).map((q) => q.sql), ['BEGIN\n  PKG.P(1);\nEND;']);
+  assert.strictEqual(queryTitle({ sql: "CALL PKG_USER.PROC_SAVE(10, 'a')", mapper: '', time: 1 }), 'CALL PKG_USER.PROC_SAVE');
+  assert.strictEqual(queryTitle({ sql: '{call PKG_USER.PROC(1)}', mapper: '', time: 1 }), 'CALL PKG_USER.PROC');
+});
+
+test('끝: 예외 · 스택 · 프롬프트에서 SQL 이 끝난다 (SQL 안의 빈 줄은 그대로), 꼬리는 msec · ms', () => {
+  const sql = [['', 'SELECT * FROM TB_USER WHERE ID = 10']];
+  assert.deepStrictEqual(pick(`${TS} DEBUG [exec-1] SqlLog - SELECT * FROM TB_USER\n WHERE ID = 10\n\njava.lang.IllegalStateException: boom\n\tat a.b.C.d(D.java:1)\n${TS} INFO x\n`), sql);
+  assert.deepStrictEqual(pick(`${TS} DEBUG [exec-1] SqlLog - SELECT * FROM TB_USER\n WHERE ID = 10\nCaused by: x\n`), sql);
+  assert.deepStrictEqual(pick(`${TS} DEBUG [exec-1] SqlLog - SELECT * FROM TB_USER\n WHERE ID = 10\nPS C:\\work\\app> \n`), sql);
+  assert.deepStrictEqual(pick(`${TS} DEBUG [exec-1] SqlLog - SELECT * FROM TB_USER\n WHERE ID = 10\n`), sql); // 글의 끝 (뒤에 로그가 없음)
+  assert.deepStrictEqual(pick(`${TS} DEBUG [exec-1] jdbc.sqlonly - SELECT *\n\n  FROM TB_USER\n\n WHERE ID = 10\n${TS} INFO x\n`), sql);
+  const t = readWith(`${TS} DEBUG [exec-1] jdbc.sqltiming\n10. SELECT * FROM TB_USER\n WHERE ID = 10\n {executed in 3 ms}\n`, {});
+  assert.deepStrictEqual(t.map((q) => [q.sql.replace(/\s+/g, ' '), q.ms]), [['SELECT * FROM TB_USER WHERE ID = 10', 3]]);
+});
+
+test('SQL 이 아닌 로그는 잡지 않는다 (문장 속 낱말 · 호출 기록 · 결과 표 · 예외)', () => {
+  const none = (text) => assert.deepStrictEqual(pick(text), [], text);
+  none(`${TS} INFO [exec-1] c.e.Foo : Please select item from list\n`);
+  none(`${TS} INFO [exec-1] c.e.Foo failed to select rows from cache\n`);
+  none(`${TS} INFO [exec-1] UserService.update user 3 done\n`);
+  none(`${TS} DEBUG [exec-1] c.e.UserService.find with id 3\n`);
+  none(`${TS} INFO Call PaymentService.pay(10) took 3ms\n`);
+  none(`${TS} DEBUG TX begin transaction end\n`);
+  none(`${TS} INFO [exec-1] FileService.cleanup delete from disk done\n`);
+  none(`${TS} INFO [exec-1] jdbc.audit - 1. Connection.prepareStatement(select * from t where id = ?) returned net.sf.Foo@1\n${TS} INFO [exec-1] jdbc.audit - 1. PreparedStatement.setString(1, "select * from x") returned\n`);
+  none(`${TS} INFO [exec-1] jdbc.resultsettable -\n|---|\n|id |\n|---|\n|1  |\n`);
+  none(`${TS} ERROR [exec-1] c.e.Foo\njava.lang.RuntimeException: select failed from here\n\tat a.B.c(D.java:1)\n`);
 });
 
 test('자동을 켜도 MyBatis · log4jdbc 로그는 한 번씩만 읽힌다', () => {

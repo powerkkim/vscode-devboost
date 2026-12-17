@@ -24,6 +24,8 @@ import { MapperIndex, MapperEntry } from './mapperIndex';
 import { NameHit, arrangeMapperResults, ownerStatement, mapperSearchRoots, hitPerFileCap } from './mapperText';
 import { FileIndex } from './fileIndex';
 import { SpringEntry, createSpringIndex } from './springIndex';
+import { diag } from '../../../core/diag';
+import { devBoostLog } from '../../../core/log';
 
 export type TabId = 'all' | 'classes' | 'files' | 'symbols' | 'mappers' | 'spring' | 'text';
 export type ResultKind = Exclude<TabId, 'all'>;
@@ -158,11 +160,10 @@ export class SearchService implements vscode.Disposable {
   private lastClassNote: string | undefined;
   private lastTextEngine: 'rg' | 'scan' = 'scan';
   /** 출력 패널 "DevBoost" 채널 (속도 기록) */
-  readonly log = vscode.window.createOutputChannel('DevBoost');
+  readonly log = devBoostLog();
 
   constructor(context: vscode.ExtensionContext) {
     this.context = context;
-    this.disposables.push(this.log);
     this.recent = new RecentFiles(context);
     this.disposables.push(this.recent);
     // 파일이 생기거나 지워지면 캐시를 버린다 (다음 검색 때 다시 수집)
@@ -173,11 +174,13 @@ export class SearchService implements vscode.Disposable {
     };
     // target·node_modules 같은 제외 폴더의 변경은 무시 (빌드 중 파일이 계속 생기면 입력할 때마다 파일 목록을 다시 모으게 됨)
     watcher.onDidCreate((u) => {
+      diag.count('파일 생김');
       if (this.isExcluded(u)) return;
       invalidate();
       this.indexFileChanged(u);
     });
     watcher.onDidDelete((u) => {
+      diag.count('파일 지워짐');
       if (this.isExcluded(u)) return;
       invalidate();
       if (u.scheme === 'file') {
@@ -186,7 +189,10 @@ export class SearchService implements vscode.Disposable {
         this.springIndex?.removeFile(u.fsPath);
       }
     });
-    watcher.onDidChange((u) => this.indexFileChanged(u));
+    watcher.onDidChange((u) => {
+      diag.count('파일 바뀜');
+      this.indexFileChanged(u);
+    });
     this.disposables.push(watcher);
     // 제외 설정·워크스페이스 폴더가 바뀌면 파일 목록을 다시 모은다 (클래스 색인은 ensure 의 키로 알아서 다시 만든다)
     this.disposables.push(
@@ -533,6 +539,7 @@ export class SearchService implements vscode.Disposable {
         const exclude = globs.length === 1 ? globs[0] : `{${globs.join(',')}}`;
         return Promise.resolve(vscode.workspace.findFiles('**/*', exclude, 20000));
       };
+      const listed = diag.start('파일 목록 모으기');
       const p: Promise<vscode.Uri[]> = (rg && roots.length
         ? // rg 는 여러 스레드로 훑어 순서가 매번 달라서, 같은 점수의 파일이 항상 같은 순서로 나오게 경로순으로 정렬
           listFiles(rg, roots, globs).then((paths) => paths.sort().map((f) => vscode.Uri.file(f)))
@@ -543,6 +550,7 @@ export class SearchService implements vscode.Disposable {
           return viaFindFiles();
         })
         .then((files) => {
+          listed();
           if (this.fileCachePromise === p) this.fileCache = files;
           return files;
         });

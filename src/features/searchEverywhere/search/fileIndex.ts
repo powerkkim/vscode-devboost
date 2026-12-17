@@ -1,6 +1,7 @@
 import { spawn } from 'child_process';
 import * as path from 'path';
 import { rgCwd } from './ripgrep';
+import { diag } from '../../../core/diag';
 
 /**
  * rg 한 번으로 만드는 파일별 색인의 공통 틀 (Mapper·Spring 탭이 같이 쓴다. vscode 모듈에 의존하지 않음).
@@ -22,6 +23,11 @@ export interface FileIndexSpec<E> {
 }
 
 export function runRgText(rgPath: string, args: string[], cwd?: string): Promise<string> {
+  const end = diag.start('rg 실행 (mapper · Spring 색인)');
+  return runRgTextRaw(rgPath, args, cwd).finally(end);
+}
+
+function runRgTextRaw(rgPath: string, args: string[], cwd?: string): Promise<string> {
   return new Promise((resolve, reject) => {
     const child = spawn(rgPath, args, { stdio: ['ignore', 'pipe', 'ignore'], cwd });
     const chunks: string[] = [];
@@ -71,11 +77,14 @@ export class FileIndex<E> {
         this.changed();
         this.ready = true;
         this.lastBuildMs = Date.now() - started;
+        diag.time(`${this.spec.name} 색인 전체 만들기`, this.lastBuildMs);
+        diag.note(`${this.spec.name} 색인 전체 만들기 끝 — 파일 ${this.byFile.size}개 ${this.lastBuildMs}ms`);
         if (this.pending.size) this.schedule();
       });
       this.building = p;
       p.catch((e) => {
         if (this.buildId === id) this.key = ''; // 실패하면 다음에 다시
+        diag.note(`${this.spec.name} 색인 전체 만들기 실패: ${e}`);
         this.onLog?.(`[경고] ${this.spec.name} 색인 실패: ${e}`);
       });
     }
@@ -116,6 +125,8 @@ export class FileIndex<E> {
     const files = [...this.pending];
     this.pending.clear();
     const id = this.buildId;
+    const started = Date.now();
+    diag.count(`${this.spec.name} 색인 부분 갱신 파일`, files.length);
     const p = runRgText(this.rgPath, this.spec.args(files, [])).then((out) => {
       if (this.buildId !== id || !this.ready) return; // 그사이 전체 색인이 다시 시작됨
       const found = this.spec.parse(out);
@@ -129,6 +140,10 @@ export class FileIndex<E> {
     this.flushing = p;
     try {
       await p;
+      diag.time(`${this.spec.name} 색인 부분 갱신`, Date.now() - started);
+    } catch (e) {
+      diag.note(`${this.spec.name} 색인 부분 갱신 실패 (파일 ${files.length}개): ${e}`);
+      throw e;
     } finally {
       this.flushing = undefined;
     }

@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.38.3 - 2026-12-17
+- **SQL 로그: 로그 모양을 덜 가리고 읽음**
+  - 쿼리 id 뒤에 `:` 같은 구분자가 없어도 읽음 — `…UserMapper.selectUser` 다음 줄부터 SQL, 같은 줄에 바로 붙은 SQL(`UserMapper.selectUser SELECT …`), 탭으로 나뉜 로그
+  - 로그 줄의 쿼리 id(`Class.method`)와 `Query ID : …` · `queryId=…` · `sqlId …` 표지를 목록 이름으로 (표지와 SQL 이 다른 로그 줄이어도 같은 스레드면 붙임)
+  - 시작: 스레드로 시작하는 머리(`[http-nio-8080-exec-1] DEBUG …`), `[DEBUG]` · `DEBUG:` 수준 표기, 괄호 안의 SQL(`Executing prepared SQL statement [select …]`), `sql=SELECT …`, 프로시저 호출(`CALL …` · `{call …}`), PL/SQL 블록(`BEGIN … END;`)
+  - 끝: 예외 · 스택 · 셸 프롬프트가 나오면 SQL 을 거기서 끝냄 (전에는 SQL 뒤에 딸려 들어감), log4jdbc 꼬리 `{executed in N ms}` 도 인식
+  - MyBatis: `Preparing` · `Parameters` 뒤의 `:` 가 없어도, 값 줄(`Parameters`)이 없어도 읽음
+  - log4jdbc 의 호출 기록 · 결과 표 로거(`jdbc.audit` · `jdbc.resultset…` · `jdbc.connection`)는 쿼리로 보지 않음
+
+## 0.38.2 - 2026-12-17
+- **진단 기록** — 느려질 때(예: `git pull` 직후) DevBoost 가 원인인지 숫자로 확인
+  - 명령 `DevBoost: 진단 기록 켜기 / 끄기` (설정 `devBoost.diagnostics.enabled`, 기본 꺼짐). 켜져 있는 동안 상태바에 `진단 기록 중`
+  - 켜면 1초마다 확장 호스트의 지연 · CPU, 컴퓨터 전체 CPU 를 재고, 일이 있었던 5초 구간을 출력 패널 `DevBoost` 에 한 줄씩
+  - 세는 것: 파일 변경 이벤트(생김 · 바뀜 · 지워짐), 클래스 · mapper · Spring 색인의 전체 만들기 / 부분 갱신, rg 실행, 파일 목록 모으기, mapper XML 감시 처리, Git 동기화의 git 실행
+  - `DevBoost: 진단 보고서 열기` (상태바 `진단 기록 중`): 최근 30분의 합계 · 구간표 · 기록을 새 편집기에 엶
+  - 꺼 두면 횟수만 세고 타이머 · 출력은 없음
+- 출력 패널 `DevBoost` 채널을 기능들이 함께 씀 (Search Everywhere 를 꺼도 남음)
+
 ## 0.38.1 - 2026-12-16
 - **SQL 로그: 터미널 우클릭 메뉴에서 뺌** — 터미널은 원래 동작 그대로 (Windows 는 우클릭이 복사 · 붙여넣기라 메뉴가 뜨지도 않았음). SQL 로그는 `Ctrl+Alt+L` 과 상태바 `SQL 로그` 로만 엶
   - `고른 로그에서 읽기`는 명령 팔레트 · 상태바 안내 링크 · 목록 창에서

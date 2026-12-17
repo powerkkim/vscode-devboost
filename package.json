@@ -3,7 +3,7 @@
   "displayName": "DevBoost",
   "description": "개발 편의 기능 모음 — 통합 검색(Search Everywhere), MyBatis SQL 실행, DB 스키마·테이블 정의서, JavaScript · 정규식 작업대, Git 동기화(받기 전에 원격과 비교) 등. 기능별로 켜고 끌 수 있음",
   "icon": "resources/icons/devboost.png",
-  "version": "0.38.1",
+  "version": "0.38.3",
   "publisher": "powerkkim",
   "license": "MIT",
   "repository": {
@@ -26,6 +26,14 @@
   "main": "./dist/extension.js",
   "contributes": {
     "commands": [
+      {
+        "command": "devBoost.diag.toggle",
+        "title": "DevBoost: 진단 기록 켜기 / 끄기 (느려질 때 무엇이 도는지 기록)"
+      },
+      {
+        "command": "devBoost.diag.report",
+        "title": "DevBoost: 진단 보고서 열기"
+      },
       {
         "command": "devBoost.searchEverywhere.open",
         "title": "모두",
@@ -447,6 +455,12 @@
     },
     "menus": {
       "commandPalette": [
+        {
+          "command": "devBoost.diag.toggle"
+        },
+        {
+          "command": "devBoost.diag.report"
+        },
         {
           "command": "devBoost.searchEverywhere.open",
           "when": "config.devBoost.searchEverywhere.enabled"
@@ -1766,6 +1780,16 @@
             "default": true,
             "order": 2,
             "markdownDescription": "확인한 뒤 상태바에 `↓들어올 커밋 ↑나갈 커밋 ⚠충돌 예상` 표시 (누르면 목록). 다시 확인하기 전까지 바뀌지 않음"
+          }
+        }
+      },
+      {
+        "title": "진단",
+        "properties": {
+          "devBoost.diagnostics.enabled": {
+            "type": "boolean",
+            "default": false,
+            "markdownDescription": "진단 기록 — VS Code 가 느려질 때 DevBoost 가 무엇을 얼마나 했는지 기록함. 켜면 1초마다 확장 호스트의 지연 · CPU 와 컴퓨터 전체 CPU 를 재고, 일이 있었던 5초 구간을 출력 패널 `DevBoost` 에 한 줄씩 적음 (파일 변경 이벤트 수, 색인 다시 만들기, rg · git 실행 시간). 느려지는 일(예: `git pull`)을 한 뒤 상태바 `진단 기록 중` 을 누르면 최근 30분 보고서가 열림. 꺼 두면 횟수만 세고 타이머 · 출력은 없음. 명령 `DevBoost: 진단 기록 켜기 / 끄기`"
           }
         }
       },
