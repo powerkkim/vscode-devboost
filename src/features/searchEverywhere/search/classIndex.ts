@@ -3,6 +3,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { rgCwd } from './ripgrep';
 import { diag } from '../../../core/diag';
+import { inTurn, threadArgs } from './rgRun';
 
 /**
  * 프로젝트 심볼 색인. 언어 서버 없이 rg 로 선언 줄만 모아 메모리에 둔다.
@@ -237,8 +238,12 @@ export function destructuredNames(inner: string): string[] {
 
 /** rg 를 돌려 출력 전체를 받는다. isStale() 이 true 가 되면 끊고 undefined */
 function runRg(rgPath: string, args: string[], isStale?: () => boolean, cwd?: string): Promise<string | undefined> {
-  const end = diag.start('rg 실행 (클래스 색인)');
-  return runRgRaw(rgPath, args, isStale, cwd).finally(end);
+  // 색인용 rg 는 한 번에 하나씩, 스레드 수를 제한해서 (컴퓨터를 독차지하지 않게)
+  return inTurn(() => {
+    if (isStale?.()) return Promise.resolve(undefined); // 차례를 기다리는 동안 필요 없어짐
+    const end = diag.start('rg 실행 (클래스 색인)');
+    return runRgRaw(rgPath, [...threadArgs(), ...args], isStale, cwd).finally(end);
+  });
 }
 
 function runRgRaw(rgPath: string, args: string[], isStale?: () => boolean, cwd?: string): Promise<string | undefined> {
@@ -303,6 +308,8 @@ export class ClassIndex {
   /** 저장·생성으로 다시 읽을 경로 (파일 또는 폴더). BATCH_MS 동안 모아 rg 한 번으로 처리 */
   private pending = new Set<string>();
   private timer: ReturnType<typeof setTimeout> | undefined;
+  /** 예약을 처음 건 시각 (몰려드는 변경을 기다리되 MAX_WAIT_MS 를 넘기지 않으려고) */
+  private firstAt = 0;
   private flushing: Promise<void> | undefined;
   /** 전체 색인을 마쳤는지 */
   ready = false;
@@ -314,6 +321,12 @@ export class ClassIndex {
   onLog: ((msg: string) => void) | undefined;
 
   static BATCH_MS = 300;
+  /** 모인 경로가 이보다 많으면 몰려드는 변경(git pull · checkout)으로 보고, 잠잠해질 때까지 기다린다 */
+  static BURST = 20;
+  /** 몰려드는 변경이 이만큼 멈추면 처리한다 */
+  static QUIET_MS = 2000;
+  /** 변경이 끊이지 않아도 이만큼 지나면 처리한다 */
+  static MAX_WAIT_MS = 30000;
   /** 한 번에 바뀐 경로가 이보다 많으면 (git checkout 등) 전체를 다시 만든다 */
   static MAX_BATCH = 200;
   /** 바뀐 경로가 파일인지 폴더인지 한 번에 확인하는 개수 */
@@ -409,12 +422,24 @@ export class ClassIndex {
     this.schedule();
   }
 
+  /**
+   * 몇 개 안 되는 변경(저장)은 BATCH_MS 뒤에 처리한다.
+   * 많이 몰려들면(git pull · checkout 은 파일을 여러 번에 나눠 쓴다) 잠잠해질 때까지 미뤄, 전체 다시 만들기가 한 번만 일어나게 한다
+   */
   private schedule() {
-    if (this.timer) return;
+    const burst = this.pending.size > ClassIndex.BURST;
+    if (this.timer) {
+      if (!burst) return;
+      clearTimeout(this.timer);
+    }
+    const now = Date.now();
+    if (!this.firstAt) this.firstAt = now;
+    const wait = burst ? Math.max(0, Math.min(ClassIndex.QUIET_MS, this.firstAt + ClassIndex.MAX_WAIT_MS - now)) : ClassIndex.BATCH_MS;
     this.timer = setTimeout(() => {
       this.timer = undefined;
+      this.firstAt = 0;
       void this.flush();
-    }, ClassIndex.BATCH_MS);
+    }, wait);
   }
 
   /** 예약된 갱신을 처리한다 (테스트에서 직접 부를 수 있음). 처리가 겹치지 않게 차례로 */
