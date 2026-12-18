@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.38.5 - 2026-12-18
+- **Search Everywhere: rg 스레드 수 기본값을 코어 수에 맞춤** — 설정 `devBoost.searchEverywhere.rgThreads` 기본 0 = 자동 (코어의 1/3, 최소 2). 32코어 11 · 16코어 5 · 8코어 3 · 4코어 2 (0.38.4 는 4 고정)
+  - 바뀐 뜻: 0 은 이제 "자동". 제한을 풀려면 코어 수 이상의 값(예: 64)
+
 ## 0.38.4 - 2026-12-17
 - **Search Everywhere: 색인을 만드는 동안 컴퓨터가 느려지지 않게**
   - 검색 프로그램(ripgrep)의 스레드 수 제한 — 설정 `devBoost.searchEverywhere.rgThreads` (기본 4, 0 = 제한 없음). 전에는 CPU 코어를 모두 써서, 32코어 PC 에서 시작 직후 전체 CPU 가 90~100% 로 수십 초 이어졌음. 글 검색은 이 값의 두 배까지

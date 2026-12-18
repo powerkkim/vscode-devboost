@@ -6,20 +6,32 @@ const path = require('path');
 const OUT = path.join(__dirname, '..', '..', 'out', 'features', 'searchEverywhere', 'search');
 const { setRgThreads, threadArgs, inTurn } = require(path.join(OUT, 'rgRun.js'));
 
-test('스레드 인자: 기본 4, 배수, 코어 수를 넘지 않음, 0 이면 붙이지 않음', (t) => {
-  t.after(() => setRgThreads(4));
+const { autoThreads, rgThreads } = require(path.join(OUT, 'rgRun.js'));
+
+test('자동(기본): 코어의 1/3, 최소 2', () => {
+  assert.deepStrictEqual([64, 32, 16, 12, 8, 6, 4, 2, 1].map((c) => autoThreads(c)), [21, 11, 5, 4, 3, 2, 2, 2, 2]);
+});
+
+test('스레드 인자: 0 · 음수 · 없음은 자동, 적은 값 그대로, 배수, 코어 수를 넘지 않음', (t) => {
+  t.after(() => setRgThreads(0));
   const cores = os.cpus().length;
-  setRgThreads(undefined);
-  assert.deepStrictEqual(threadArgs(), ['--threads', String(Math.min(cores, 4))]);
-  assert.deepStrictEqual(threadArgs(2), ['--threads', String(Math.min(cores, 8))]);
+  const auto = Math.min(cores, autoThreads(cores));
+  for (const v of [undefined, 0, -3, NaN]) {
+    setRgThreads(v);
+    assert.strictEqual(rgThreads(), auto, String(v));
+    assert.deepStrictEqual(threadArgs(), ['--threads', String(auto)]);
+  }
+  assert.deepStrictEqual(threadArgs(2), ['--threads', String(Math.min(cores, auto * 2))]);
   setRgThreads(1);
   assert.deepStrictEqual(threadArgs(), ['--threads', '1']);
   setRgThreads(1000);
   assert.deepStrictEqual(threadArgs(), ['--threads', String(cores)]);
+  // 32코어 PC 기준
   setRgThreads(0);
-  assert.deepStrictEqual(threadArgs(), []);
-  setRgThreads(-3);
-  assert.deepStrictEqual(threadArgs(2), []);
+  assert.strictEqual(rgThreads(32), 11);
+  setRgThreads(10);
+  assert.strictEqual(rgThreads(32), 10);
+  assert.strictEqual(rgThreads(4), 4);
 });
 
 test('inTurn: 한 번에 하나씩 차례로, 앞의 것이 실패해도 다음 것이 돈다', async () => {

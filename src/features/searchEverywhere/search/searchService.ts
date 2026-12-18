@@ -188,7 +188,7 @@ export class SearchService implements vscode.Disposable {
 
   constructor(context: vscode.ExtensionContext) {
     this.context = context;
-    setRgThreads(config().get<number>('rgThreads', 4));
+    setRgThreads(config().get<number>('rgThreads', 0));
     this.recent = new RecentFiles(context);
     this.disposables.push(this.recent);
     // 파일이 생기거나 지워지면 캐시를 버린다 (다음 검색 때 다시 수집)
@@ -231,7 +231,7 @@ export class SearchService implements vscode.Disposable {
         }
         if (e.affectsConfiguration('devBoost.searchEverywhere')) {
           globCache = undefined;
-          setRgThreads(config().get<number>('rgThreads', 4));
+          setRgThreads(config().get<number>('rgThreads', 0));
           invalidate();
         }
       }),
