@@ -45,9 +45,17 @@ test('mapper XML 색인: 파일을 비동기로 읽고, 몰려든 변경은 모�
   let fired = 0;
   idx.onDidChange(() => fired++);
 
-  await idx.ensureBuilt();
+  // 만드는 동안 온 변경도 버리지 않는다
+  const building = idx.ensureBuilt();
+  fs.writeFileSync(files[20], xml('com.ex.DuringBuildMapper'));
+  handlers.change(Uri.file(files[20]));
+  await building;
   assert.strictEqual(idx.ready, true);
   assert.strictEqual(fired, 1);
+  await wait(400);
+  assert.strictEqual(fired, 2, '만든 뒤 모아 둔 변경 처리');
+  assert.ok(idx.docFor('com.ex.DuringBuildMapper'), '만드는 동안 바뀐 namespace');
+  fired = 1;
   assert.ok(idx.docFor('com.ex.M5Mapper'), '찾은 mapper');
   assert.strictEqual(idx.docFor('nope'), undefined);
 

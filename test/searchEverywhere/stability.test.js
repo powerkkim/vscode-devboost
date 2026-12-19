@@ -10,6 +10,8 @@ const { EventBuffer, mergeChange } = require(path.join(OUT, 'eventBuffer.js'));
 const rgRun = require(path.join(OUT, 'rgRun.js'));
 const { ClassIndex, ClassOutputParser, parseClassOutput } = require(path.join(OUT, 'classIndex.js'));
 const { FileIndex } = require(path.join(OUT, 'fileIndex.js'));
+const { findRg } = require('../helpers');
+const RG = findRg();
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -46,11 +48,11 @@ test('이벤트: 모았다가 같은 경로는 하나로, 정해진 개수씩 �
   buf.dispose();
 });
 
-test('이벤트: 대소문자를 무시하는 파일 시스템에서는 같은 경로로 합친다', async () => {
+test('이벤트: 같은 경로의 이벤트는 하나로 합친다 (대소문자를 무시하는 파일 시스템)', async () => {
   const seen = [];
   const buf = new EventBuffer((b) => seen.push(...b), () => {}, { delayMs: 5, ignoreCase: true });
   buf.push('C:\\Work\\A.java', 'create');
-  buf.push('c:\\work\\a.java', 'change');
+  buf.push('C:\\Work\\A.java', 'change');
   await wait(30);
   assert.deepStrictEqual(seen, [{ path: 'C:\\Work\\A.java', type: 'create' }]);
   buf.dispose();
@@ -184,13 +186,14 @@ test('파일별 색인: 설정이 바뀌거나 dispose 하면 돌던 rg 를 끊�
 });
 
 test('파일별 색인: requestRebuild 는 잠잠해진 뒤 전체를 한 번 다시 만든다 (만든 적 없으면 아무 일 없음)', async (t) => {
+  if (!RG) return t.skip('rg 없음');
   withRest(t, 0, 0);
   const keep = { QUIET_MS: FileIndex.QUIET_MS };
   FileIndex.QUIET_MS = 40;
   t.after(() => Object.assign(FileIndex, keep));
   const calls = [];
   const spec = { name: '시험', accepts: () => true, args: (p) => (calls.push(p.length), ['--version']), parse: () => new Map() };
-  const idx = new FileIndex(process.execPath, spec);
+  const idx = new FileIndex(RG, spec); // rg --version: 바로 끝남
   idx.requestRebuild();
   await wait(80);
   assert.deepStrictEqual(calls, []);
@@ -206,12 +209,16 @@ test('파일별 색인: requestRebuild 는 잠잠해진 뒤 전체를 한 번 �
 });
 
 test('클래스 색인: requestRebuild 는 잠잠해진 뒤 전체를 다시 만든다', async (t) => {
+  if (!RG) return t.skip('rg 없음');
   withRest(t, 0, 0);
   const keep = { QUIET_MS: ClassIndex.QUIET_MS };
   ClassIndex.QUIET_MS = 40;
   t.after(() => Object.assign(ClassIndex, keep));
-  const idx = new ClassIndex(process.execPath); // node --threads … → 실패해도 빈 결과로 끝남
-  await idx.ensure([path.resolve('/p')], []).catch(() => undefined);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'devboost-rebuild-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const idx = new ClassIndex(RG);
+  await idx.ensure([dir], []);
+  assert.strictEqual(idx.ready, true);
   let rebuilt = 0;
   const real = idx.ensure.bind(idx);
   idx.ensure = (...a) => (rebuilt++, real(...a));
@@ -250,4 +257,93 @@ test('클래스 색인 출력: 아무 데서나 잘려 들어와도 한 번에 �
   p.push(lines.slice(3).join('\n'));
   p.endRun();
   assert.deepStrictEqual([...p.byFile], [...whole]);
+});
+
+// ───────────── 리뷰 지적 수정 확인 ─────────────
+
+test('색인 스레드: 자동은 코어의 1/4, 1~4 — 글 검색과 따로', (t) => {
+  t.after(() => rgRun.setRgThreads(0));
+  assert.deepStrictEqual([64, 32, 16, 8, 4, 2, 1].map((c) => rgRun.autoIndexThreads(c)), [4, 4, 4, 2, 1, 1, 1]);
+  rgRun.setRgThreads(0);
+  assert.strictEqual(rgRun.indexThreads(32), 4);
+  assert.strictEqual(rgRun.rgThreads(32), 11, '글 검색 기준은 그대로');
+  rgRun.setRgThreads(6);
+  assert.strictEqual(rgRun.indexThreads(32), 6, '설정값이 있으면 그 값');
+  assert.strictEqual(rgRun.indexThreads(4), 4, '코어 수를 넘지 않음');
+});
+
+test('포커스를 기다리던 색인: 조건을 바꾸면(기능 끔) 깨어나 막히지 않는다', async (t) => {
+  withRest(t, 0, 0);
+  rgRun.setBackgroundGate(() => new Promise(() => {})); // 포커스가 영영 오지 않음
+  t.after(() => rgRun.setBackgroundGate(undefined));
+  let ran = 0;
+  const a = rgRun.inTurn(async () => ++ran);
+  await wait(30);
+  assert.strictEqual(ran, 0);
+  rgRun.setBackgroundGate(undefined); // SearchService.dispose 가 하는 일
+  assert.strictEqual(await a, 1);
+  assert.strictEqual(await rgRun.inTurn(async () => ++ran), 2, '뒤의 것도 막히지 않음');
+});
+
+test('사용자가 기다리면(hurry) 포커스 조건 · 쉬는 시간을 건너뛴다', async (t) => {
+  withRest(t, 10, 5000);
+  rgRun.setBackgroundGate(() => new Promise(() => {}));
+  t.after(() => rgRun.setBackgroundGate(undefined));
+  const order = [];
+  const a = rgRun.inTurn(async () => {
+    await wait(30);
+    order.push('a');
+  });
+  const b = rgRun.inTurn(async () => order.push('b'));
+  await wait(20);
+  assert.deepStrictEqual(order, [], '포커스 전');
+  const release = rgRun.hurry();
+  const started = Date.now();
+  await a;
+  await b;
+  release();
+  assert.deepStrictEqual(order, ['a', 'b']);
+  assert.ok(Date.now() - started < 500, `쉬지 않음 (${Date.now() - started}ms, 쉬었다면 300ms × 10 → 3초 이상)`);
+});
+
+test('포커스 확인이 바로 예외를 던져도 작업은 돌고, 다음 것도 3초를 쉬지 않는다', async (t) => {
+  withRest(t, 0.5, 3000);
+  rgRun.setBackgroundGate(() => {
+    throw new Error('구버전 API');
+  });
+  t.after(() => rgRun.setBackgroundGate(undefined));
+  const started = Date.now();
+  assert.strictEqual(await rgRun.inTurn(async () => 'a'), 'a');
+  assert.strictEqual(await rgRun.inTurn(async () => 'b'), 'b');
+  assert.ok(Date.now() - started < 500, `${Date.now() - started}ms`);
+});
+
+test('이벤트: 대소문자만 바꾼 이름 변경은 합치지 않고 둘 다 순서대로 남긴다', async () => {
+  const seen = [];
+  const buf = new EventBuffer((b) => seen.push(...b.map((e) => `${e.type} ${e.path}`)), () => {}, { delayMs: 5, ignoreCase: true });
+  buf.push('C:\\p\\Foo.java', 'delete');
+  buf.push('C:\\p\\foo.java', 'create');
+  buf.push('C:\\p\\foo.java', 'change');
+  await wait(30);
+  assert.deepStrictEqual(seen, ['delete C:\\p\\Foo.java', 'create C:\\p\\foo.java']);
+  buf.dispose();
+});
+
+test('색인 rg 가 밖에서 강제로 끝나면 일부 결과를 쓰지 않고 실패로 → 다음에 다시 만든다', async (t) => {
+  if (process.platform === 'win32') return t.skip('Windows');
+  withRest(t, 0, 0);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'devboost-killrg-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const rg = path.join(dir, 'rg');
+  // 출력을 조금 낸 뒤 스스로 SIGKILL 로 끝남 (백신 · 메모리 부족 흉내)
+  fs.writeFileSync(rg, `#!/bin/sh\nprintf 'partial output\\n'\nkill -9 $$\n`);
+  fs.chmodSync(rg, 0o755);
+  const idx = new ClassIndex(rg);
+  await assert.rejects(idx.ensure(['/x'], []), /도중에 끝남/);
+  assert.strictEqual(idx.ready, false);
+  // 다음 ensure 는 다시 시도한다 (같은 설정이어도)
+  let retried = false;
+  await idx.ensure(['/x'], []).catch(() => (retried = true));
+  assert.ok(retried);
+  idx.dispose();
 });

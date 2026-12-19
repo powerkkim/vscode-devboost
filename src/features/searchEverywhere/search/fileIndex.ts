@@ -2,7 +2,7 @@ import { spawn } from 'child_process';
 import * as path from 'path';
 import { rgCwd } from './ripgrep';
 import { diag } from '../../../core/diag';
-import { inTurn, threadArgs, track } from './rgRun';
+import { inTurn, indexThreadArgs, lowPriority, track } from './rgRun';
 
 /**
  * rg 한 번으로 만드는 파일별 색인의 공통 틀 (Mapper·Spring 탭이 같이 쓴다. vscode 모듈에 의존하지 않음).
@@ -31,7 +31,7 @@ export function runRgText(rgPath: string, args: string[], cwd?: string, isStale?
   return inTurn(() => {
     if (isStale?.()) return Promise.resolve(undefined); // 차례를 기다리는 동안 필요 없어짐
     const end = diag.start('rg 실행 (mapper · Spring 색인)');
-    return runRgTextRaw(rgPath, [...threadArgs(), ...args], cwd, isStale).finally(end);
+    return runRgTextRaw(rgPath, [...indexThreadArgs(), ...args], cwd, isStale).finally(end);
   });
 }
 
@@ -41,6 +41,7 @@ const STALE_CHECK_MS = 50;
 function runRgTextRaw(rgPath: string, args: string[], cwd?: string, isStale?: () => boolean): Promise<string | undefined> {
   return new Promise((resolve, reject) => {
     const child = track(spawn(rgPath, args, { stdio: ['ignore', 'pipe', 'ignore'], cwd, windowsHide: true }));
+    lowPriority(child);
     const chunks: string[] = [];
     let done = false;
     const finish = (v: string | undefined, e?: unknown) => {
@@ -63,7 +64,12 @@ function runRgTextRaw(rgPath: string, args: string[], cwd?: string, isStale?: ()
       if (!done) chunks.push(c);
     });
     child.on('error', (e) => finish(undefined, e));
-    child.on('close', () => finish(chunks.join(''))); // 0=찾음, 1=없음, 2=일부 읽기 실패 → 받은 만큼 쓴다
+    child.on('close', (code, signal) => {
+      if (isStale?.()) return finish(undefined); // 필요 없어져 끊김
+      // 0=찾음, 1=없음, 2=일부 읽기 실패 → 받은 만큼 쓴다. 그 밖(밖에서 끊김)은 일부만 받은 것이므로 실패 → 다음에 다시
+      if (signal || (code !== null && code > 2)) return finish(undefined, new Error(`rg 가 도중에 끝남 (${signal ?? code})`));
+      finish(chunks.join(''));
+    });
   });
 }
 

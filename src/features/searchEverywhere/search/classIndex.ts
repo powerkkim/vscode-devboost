@@ -3,7 +3,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { rgCwd } from './ripgrep';
 import { diag } from '../../../core/diag';
-import { inTurn, threadArgs, track } from './rgRun';
+import { inTurn, indexThreadArgs, lowPriority, track } from './rgRun';
 
 /**
  * 프로젝트 심볼 색인. 언어 서버 없이 rg 로 선언 줄만 모아 메모리에 둔다.
@@ -280,7 +280,7 @@ function runRg(rgPath: string, args: string[], parser: ClassOutputParser, isStal
   return inTurn(() => {
     if (isStale?.()) return Promise.resolve(false); // 차례를 기다리는 동안 필요 없어짐
     const end = diag.start('rg 실행 (클래스 색인)');
-    return runRgRaw(rgPath, [...threadArgs(), ...args], parser, isStale, cwd).finally(end);
+    return runRgRaw(rgPath, [...indexThreadArgs(), ...args], parser, isStale, cwd).finally(end);
   });
 }
 
@@ -290,6 +290,7 @@ const STALE_CHECK_MS = 50;
 function runRgRaw(rgPath: string, args: string[], parser: ClassOutputParser, isStale?: () => boolean, cwd?: string): Promise<boolean> {
   return new Promise((resolve, reject) => {
     const child = track(spawn(rgPath, args, { stdio: ['ignore', 'pipe', 'ignore'], cwd, windowsHide: true }));
+    lowPriority(child);
     let done = false;
     const stop = () => {
       if (done) return;
@@ -310,12 +311,23 @@ function runRgRaw(rgPath: string, args: string[], parser: ClassOutputParser, isS
       if (timer) clearInterval(timer);
       reject(e);
     });
-    child.on('close', () => {
+    child.on('close', (code, signal) => {
       if (done) return;
       done = true;
       if (timer) clearInterval(timer);
+      if (isStale?.()) {
+        resolve(false); // 끊긴 이유가 "필요 없어짐" (기능 끔 · 새 색인) — 받은 것을 쓰지 않는다
+        return;
+      }
+      // 0=찾음, 1=없음, 2=일부 파일 읽기 실패 → 모두 받은 만큼 쓴다.
+      // 그 밖(백신 · 메모리 부족 등으로 밖에서 끊김)은 일부만 받은 것이므로 실패 → 다음에 다시 만든다
+      if (signal || (code !== null && code > 2)) {
+        diag.note(`색인 rg 가 도중에 끝남 (${signal ?? code}) — 결과를 버리고 다음에 다시 만듦`);
+        reject(new Error(`rg 가 도중에 끝남 (${signal ?? code})`));
+        return;
+      }
       parser.endRun();
-      resolve(true); // 0=찾음, 1=없음, 2=일부 파일 읽기 실패 → 모두 받은 만큼 쓴다
+      resolve(true);
     });
   });
 }

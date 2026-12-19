@@ -54,23 +54,25 @@ function phases(rootFile: string, opts: PipelineOptions, out: { graph?: AtlasGra
   let aliases: Record<string, string> = {};
   let engine: FlowEngine;
   let prepared = false;
+  /** 비동기 실행에서 미리 읽은 Vite 결과 (캐시가 그사이 비워져도 run 이 다시 동기로 읽지 않게 직접 넘긴다) */
+  let probed: { info: ViteInfo | null } | undefined;
   const list: Phase[] = [
     {
       label: 'Vite 설정 읽는 중',
-      // 비동기 실행: 자식 node 로 vite 설정을 읽는 동안(최대 15초) 확장 호스트를 막지 않게 먼저 캐시에 넣는다 → run 의 probeVite 는 캐시만 읽음
+      // 비동기 실행: 자식 node 로 vite 설정을 읽는 동안(최대 15초) 확장 호스트를 막지 않게 먼저 읽어 run 에 넘긴다 (run 은 다시 실행하지 않음)
       prepare: async () => {
         prepared = true; // 캐시는 여기서 비웠으므로 run 에서 다시 비우지 않는다 (방금 읽은 Vite 결과가 사라지지 않게)
         if (opts.fresh) clearAtlasCaches();
         if (opts.vite === false) return;
         const dir = new Resolver({ workspaceRoot: opts.workspaceRoot, aliases: opts.aliases }).findProjectDir(path.resolve(rootFile));
-        await probeViteAsync(dir, opts.vite ?? {});
+        probed = { info: await probeViteAsync(dir, opts.vite ?? {}) };
       },
       run: () => {
         if (opts.fresh && !prepared) clearAtlasCaches();
         // Vite 설정을 프로젝트의 vite 로 실제로 읽어 alias·proxy 를 얻는다 (못 읽으면 정적 해석)
         const probeResolver = new Resolver({ workspaceRoot: opts.workspaceRoot, aliases: opts.aliases });
         projectDir = probeResolver.findProjectDir(path.resolve(rootFile));
-        if (opts.vite !== false) vite = probeVite(projectDir, opts.vite ?? {});
+        if (opts.vite !== false) vite = probed ? probed.info : probeVite(projectDir, opts.vite ?? {});
         aliases = { ...(opts.aliases ?? {}) };
         for (const a of vite?.aliases ?? []) {
           if (a.regex || aliases[a.find]) continue;

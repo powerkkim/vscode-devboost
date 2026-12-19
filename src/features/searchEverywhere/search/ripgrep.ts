@@ -1,7 +1,7 @@
 import { spawn } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
-import { threadArgs, track } from './rgRun';
+import { threadArgs, indexThreadArgs, lowPriority, track } from './rgRun';
 
 /** stderr 를 모아 두는 상한 (rg 가 읽기 오류를 수없이 찍어도 메모리를 쓰지 않게 — VS Code 검색과 같은 방식) */
 const STDERR_MAX = 64 * 1024;
@@ -328,10 +328,14 @@ export function buildListArgs(roots: string[], excludeGlobs: string[]): string[]
 /** 파일 목록 상한. 홈 폴더·드라이브 전체를 열었을 때 수백만 개를 메모리에 올리지 않도록 */
 export const LIST_FILES_MAX = 200000;
 
-/** 워크스페이스 파일 목록 (.gitignore 반영, 최대 LIST_FILES_MAX 개). 절대 경로 */
-export function listFiles(rgPath: string, roots: string[], excludeGlobs: string[], max = LIST_FILES_MAX): Promise<string[]> {
+/**
+ * 워크스페이스 파일 목록 (.gitignore 반영, 최대 LIST_FILES_MAX 개). 절대 경로.
+ * background: 뒤에서 미리 모을 때 — 색인과 같은 스레드 수 · 낮은 우선순위 (차례 기다리기는 부르는 쪽에서 inTurn)
+ */
+export function listFiles(rgPath: string, roots: string[], excludeGlobs: string[], max = LIST_FILES_MAX, background = false): Promise<string[]> {
   return new Promise((resolve, reject) => {
-    const child = track(spawn(rgPath, [...threadArgs(), ...buildListArgs(roots, excludeGlobs)], { stdio: ['ignore', 'pipe', 'pipe'], cwd: rgCwd(roots), windowsHide: true }));
+    const child = track(spawn(rgPath, [...(background ? indexThreadArgs() : threadArgs()), ...buildListArgs(roots, excludeGlobs)], { stdio: ['ignore', 'pipe', 'pipe'], cwd: rgCwd(roots), windowsHide: true }));
+    if (background) lowPriority(child);
     const files: string[] = [];
     let rest = '';
     let stderr = '';

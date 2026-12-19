@@ -54,29 +54,39 @@ export class MapperIndex implements vscode.Disposable {
   private readonly pending = new Set<string>();
   private timer: ReturnType<typeof setTimeout> | undefined;
   private flushing = false;
+  /** 읽는 도중에 지워진 파일 — 읽기가 끝난 뒤 되살리지 않게 (다시 생기면 빠진다) */
+  private readonly removed = new Set<string>();
   /** 색인이 처음 만들어졌거나 mapper 가 바뀌었을 때 */
   readonly onDidChange = this.changed.event;
 
   constructor() {
     this.watcher = vscode.workspace.createFileSystemWatcher('**/*.xml');
+    // 처음 색인을 만드는 동안(비동기라 수 초) 온 변경도 모아 두었다가 만든 뒤 처리한다
     const queue = (uri: vscode.Uri) => {
-      if (!this.built || this.disposed) return;
+      if (!this.building || this.disposed) return;
+      this.removed.delete(uri.fsPath);
       this.pending.add(uri.fsPath);
-      this.timer ??= setTimeout(() => {
-        this.timer = undefined;
-        void this.flush();
-      }, WATCH_BATCH_MS);
+      this.schedule();
     };
     this.watcher.onDidChange(queue);
     this.watcher.onDidCreate(queue);
     this.watcher.onDidDelete((uri) => {
       this.pending.delete(uri.fsPath);
+      if (this.building && (!this.built || this.flushing)) this.removed.add(uri.fsPath); // 읽는 중일 때만 기억
       this.forget(uri.fsPath);
     });
   }
 
   get ready(): boolean {
     return this.built;
+  }
+
+  private schedule() {
+    if (!this.built || this.disposed) return; // 만드는 중이면 끝난 뒤 다시 부른다
+    this.timer ??= setTimeout(() => {
+      this.timer = undefined;
+      void this.flush();
+    }, WATCH_BATCH_MS);
   }
 
   ensureBuilt(): Promise<void> {
@@ -86,6 +96,8 @@ export class MapperIndex implements vscode.Disposable {
         await this.readAll(files.map((f) => f.fsPath));
         this.built = true;
         this.changed.fire();
+        if (this.pending.size) this.schedule(); // 만드는 동안 온 변경
+        else this.removed.clear();
       })();
       this.building = p;
       p.catch(() => {
@@ -111,6 +123,8 @@ export class MapperIndex implements vscode.Disposable {
     } finally {
       end();
       this.flushing = false;
+      // 처리 중에 지워진 기록은 다 썼으므로 비운다 (커지지 않게) — 아직 읽을 것이 남아 있으면 남겨 둔다
+      if (!this.pending.size) this.removed.clear();
     }
   }
 
@@ -124,6 +138,7 @@ export class MapperIndex implements vscode.Disposable {
   }
 
   private set(file: string, ns: string | undefined) {
+    if (this.removed.has(file)) return; // 읽는 사이에 지워짐
     const old = this.byFile.get(file);
     if (old && old !== ns) this.byNs.delete(old);
     if (!ns) {

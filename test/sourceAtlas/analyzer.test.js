@@ -542,6 +542,20 @@ test('V3. 비동기 프로브: 동기와 같은 결과, 기다리는 동안 이�
   assert.ok(b.notes.some((n) => n.includes('Vite 설정 읽음')));
 });
 
+test('V4. 비동기 프로브: node 실행 자체가 예외를 던져도 분석이 실패하지 않고 정적 해석으로 (null)', async () => {
+  const { probeViteAsync, clearViteProbeCache } = require('../../out/features/sourceAtlas/analyzer/viteProbe.js');
+  const keep = process.env.DEVBOOST_NODE;
+  process.env.DEVBOOST_NODE = 'no\u0000de'; // spawn 이 동기로 예외를 던지는 값
+  try {
+    clearViteProbeCache();
+    assert.strictEqual(await probeViteAsync(FLOW, { viteEntry: path.join(FLOW, '.vite-shim/index.mjs') }), null);
+  } finally {
+    if (keep === undefined) delete process.env.DEVBOOST_NODE;
+    else process.env.DEVBOOST_NODE = keep;
+    clearViteProbeCache();
+  }
+});
+
 // ───────────── 재검토에서 나온 엣지 케이스 (flow/edge, flow/diamond) ─────────────
 test('R1. export * 순환(배럴)에서 죽지 않고 값이 풀린다 / enum / 기본 인자값 / 부분 확정 baseURL', () => {
   const t0 = Date.now();

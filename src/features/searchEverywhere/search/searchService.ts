@@ -26,7 +26,7 @@ import { FileIndex } from './fileIndex';
 import { SpringEntry, createSpringIndex } from './springIndex';
 import { diag } from '../../../core/diag';
 import { devBoostLog } from '../../../core/log';
-import { setRgThreads, setBackgroundGate, killAll } from './rgRun';
+import { setRgThreads, setBackgroundGate, killAll, inTurn, hurry } from './rgRun';
 import { EventBuffer, FsChange } from './eventBuffer';
 
 export type TabId = 'all' | 'classes' | 'files' | 'symbols' | 'mappers' | 'spring' | 'text';
@@ -93,15 +93,21 @@ const ALL_TEXT_DELAY_MS = 150;
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
-/** 이 VS Code 창이 포커스일 때까지 (이미 포커스면 바로) */
+/** 포커스를 기다리는 최대 시간 — 따로 띄운 검색 창 등에서 포커스를 알아보지 못해도 색인이 영영 멈추지는 않게 */
+const FOCUS_WAIT_MAX_MS = 30_000;
+
+/** 이 VS Code 창이 포커스일 때까지 (이미 포커스면 바로, 최대 FOCUS_WAIT_MAX_MS) */
 function whenWindowFocused(): Promise<void> {
   if (vscode.window.state?.focused !== false) return Promise.resolve(); // 알 수 없으면(테스트 등) 포커스로 본다
   return new Promise<void>((resolve) => {
-    const sub = vscode.window.onDidChangeWindowState((s) => {
-      if (!s.focused) return;
-      sub.dispose();
+    let sub: vscode.Disposable | undefined;
+    const done = () => {
+      clearTimeout(timer);
+      sub?.dispose();
       resolve();
-    });
+    };
+    const timer = setTimeout(done, FOCUS_WAIT_MAX_MS);
+    sub = vscode.window.onDidChangeWindowState((s) => s.focused && done());
   });
 }
 
@@ -279,7 +285,10 @@ export class SearchService implements vscode.Disposable {
   }
 
   /** 기능을 끌 때: 감시 · 예약을 멈추고 돌던 rg 를 모두 끝낸다 */
+  private disposed = false;
+
   dispose() {
+    this.disposed = true;
     this.disposables.forEach((d) => d.dispose());
     this.classIndex?.dispose();
     this.mapperIndex?.dispose();
@@ -314,6 +323,22 @@ export class SearchService implements vscode.Disposable {
     isStale: () => boolean = () => false,
     limit?: number,
     /** 먼저 보낼 결과: 모두 탭은 클래스·심볼·파일(+먼저 찾은 텍스트), 텍스트 탭은 먼저 찾은 텍스트. 끝나면 최종 결과를 돌려준다 */
+    onPartial?: (r: SearchResult) => void
+  ): Promise<SearchResult> {
+    // 사용자가 결과를 기다리는 동안은 색인 rg 가 포커스 조건 · 쉬는 시간 없이 바로바로 돈다
+    const release = hurry();
+    try {
+      return await this.searchTimedInner(tab, query, isStale, limit, onPartial);
+    } finally {
+      release();
+    }
+  }
+
+  private async searchTimedInner(
+    tab: TabId,
+    query: string,
+    isStale: () => boolean,
+    limit?: number,
     onPartial?: (r: SearchResult) => void
   ): Promise<SearchResult> {
     const start = performance.now();
@@ -599,7 +624,11 @@ export class SearchService implements vscode.Disposable {
    * rg --files 로 개수 제한 없이 모은다 (.gitignore 반영, 숨김 파일 포함 — 빠른 열기(Ctrl+P)와 같은 기준).
    * rg 가 없으면 VS Code findFiles (최대 20,000개)
    */
-  private async getFiles(): Promise<vscode.Uri[]> {
+  /**
+   * background: 뒤에서 미리 모을 때 — 색인 rg 와 같이 차례를 기다리고(포커스 · 쉬는 시간) 적은 스레드 · 낮은 우선순위로.
+   * 그사이 사용자가 검색하면 같은 작업을 기다리며 hurry 가 바로 돌게 한다
+   */
+  private async getFiles(background = false): Promise<vscode.Uri[]> {
     if (this.fileCache) {
       return this.fileCache;
     }
@@ -611,12 +640,14 @@ export class SearchService implements vscode.Disposable {
         const exclude = globs.length === 1 ? globs[0] : `{${globs.join(',')}}`;
         return Promise.resolve(vscode.workspace.findFiles('**/*', exclude, 20000));
       };
-      const listed = diag.start('파일 목록 모으기');
-      const p: Promise<vscode.Uri[]> = (rg && roots.length
-        ? // rg 는 여러 스레드로 훑어 순서가 매번 달라서, 같은 점수의 파일이 항상 같은 순서로 나오게 경로순으로 정렬
-          listFiles(rg, roots, globs).then((paths) => paths.sort().map((f) => vscode.Uri.file(f)))
-        : viaFindFiles()
-      )
+      let listed = () => {};
+      const viaRg = () => {
+        if (this.disposed) return Promise.resolve([] as vscode.Uri[]); // 차례를 기다리는 동안 기능이 꺼짐
+        listed = diag.start('파일 목록 모으기');
+        // rg 는 여러 스레드로 훑어 순서가 매번 달라서, 같은 점수의 파일이 항상 같은 순서로 나오게 경로순으로 정렬
+        return listFiles(rg!, roots, globs, undefined, background).then((paths) => paths.sort().map((f) => vscode.Uri.file(f)));
+      };
+      const p: Promise<vscode.Uri[]> = (rg && roots.length ? (background ? inTurn(viaRg) : viaRg()) : viaFindFiles())
         .catch((e) => {
           this.log.appendLine(`[경고] rg 파일 목록 실패, findFiles 로 대체: ${e}`);
           return viaFindFiles();
@@ -717,7 +748,7 @@ export class SearchService implements vscode.Disposable {
           .catch(() => (this.primed = false));
       }
     }
-    void this.getFiles().catch(() => undefined);
+    void this.getFiles(true).catch(() => undefined);
     // mapper 색인은 클래스 색인이 끝난 뒤 (디스크를 동시에 훑지 않게)
     const mi = this.getMapperIndex();
     if (idx && mi && roots.length) {

@@ -62,6 +62,8 @@ test('inTurn: 한 번에 하나씩 차례로, 앞의 것이 실패해도 다음 
 // ── 몰려드는 변경: 잠잠해질 때까지 기다렸다가 한 번만 처리
 const { ClassIndex } = require(path.join(OUT, 'classIndex.js'));
 const { FileIndex } = require(path.join(OUT, 'fileIndex.js'));
+const { findRg } = require('../helpers');
+const RG = findRg();
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function withTimings(cls, values, t) {
@@ -106,11 +108,12 @@ test('클래스 색인: 변경이 끊이지 않아도 MAX_WAIT_MS 를 넘기지 
 });
 
 test('파일별 색인: 몰려드는 변경은 멈춘 뒤 한 번, 200개를 넘으면 전체를 다시 만든다', async (t) => {
+  if (!RG) return t.skip('rg 없음');
   withTimings(FileIndex, { BATCH_MS: 20, QUIET_MS: 80, MAX_WAIT_MS: 5000 }, t);
   const root = path.resolve('/p');
   const calls = [];
   const spec = { name: '시험', accepts: (f) => f.endsWith('.java'), args: (paths, ex) => (calls.push(paths.length), ['--version']), parse: () => new Map() };
-  const idx = new FileIndex(process.execPath, spec);
+  const idx = new FileIndex(RG, spec); // rg --version: 바로 끝남
   await idx.ensure([root], []);
   assert.deepStrictEqual(calls, [1]);
   let flushed = 0;

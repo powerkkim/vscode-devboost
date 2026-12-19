@@ -141,20 +141,22 @@ function runAsync(cmd: string, args: string[], cwd: string, timeoutMs: number): 
   return new Promise((resolve) => {
     let out = '';
     let done = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const finish = (v: string | undefined | 'ENOENT') => {
       if (done) return;
       done = true;
-      clearTimeout(timer);
+      if (timer) clearTimeout(timer);
       resolve(v);
     };
     let child: ReturnType<typeof spawn>;
     try {
       child = spawn(cmd, args, { cwd, env: probeEnv(), windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
-    } catch {
-      finish(undefined);
+    } catch (e) {
+      // Windows 에서 .cmd · .bat 를 바로 실행하는 경우 등 spawn 자체가 예외 → 정적 해석으로 (ENOENT 면 VS Code 의 Node 로 다시)
+      finish((e as NodeJS.ErrnoException)?.code === 'ENOENT' ? 'ENOENT' : undefined);
       return;
     }
-    const timer = setTimeout(() => {
+    timer = setTimeout(() => {
       child.kill();
       finish(undefined);
     }, timeoutMs);
