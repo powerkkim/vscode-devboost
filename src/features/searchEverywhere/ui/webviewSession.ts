@@ -173,8 +173,9 @@ export class WebviewSession {
           const shown = r;
           // 메서드·필드 색인이 아직 만들어지는 중이면, 다 되는 대로 같은 검색을 다시 하게 한다
           if (r.indexIncomplete) {
-            void this.service.whenIndexComplete().then(() => {
-              if (this.latestRunId === runId && this.gen === gen) this.post({ type: 'rerun' });
+            const stale = () => this.latestRunId !== runId || this.gen !== gen;
+            void this.service.whenIndexComplete(stale).then(() => {
+              if (!stale()) this.post({ type: 'rerun' });
             });
           }
           this.post({

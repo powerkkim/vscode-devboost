@@ -5,8 +5,12 @@ import { SearchEverywherePanel } from './ui/webviewPanel';
 import { SearchEverywhereView, PANEL_VIEW_ID } from './ui/panelView';
 import { openQuickPick } from './ui/quickPick';
 
-/** 시작 후 색인을 미리 만들기까지 기다리는 시간 */
-const WARM_UP_DELAY_MS = 2000;
+/**
+ * 시작 후 색인을 미리 만들기까지 기다리는 시간.
+ * VS Code 를 켠 직후에는 Java 언어 서버 · Volar · Git 등이 한꺼번에 시작하므로 그 구간을 피한다 (2초 → 8초).
+ * 그 전에 검색하면 그때 바로 만든다. 창이 포커스가 아니면 포커스가 올 때까지 미룬다 (rgRun 의 setBackgroundGate)
+ */
+const WARM_UP_DELAY_MS = 8000;
 
 /**
  * Search Everywhere 기능.
@@ -19,7 +23,7 @@ export const searchEverywhere: Feature = {
   start(context) {
     const service = new SearchService(context);
     const panelView = new SearchEverywhereView(context, service);
-    // 색인을 처음 열 때 만들면 첫 검색이 그만큼 기다린다 → 시작하고 잠깐 뒤(다른 시작 작업과 겹치지 않게) 뒤에서 미리 만든다
+    // 색인을 처음 열 때 만들면 첫 검색이 그만큼 기다린다 → 시작 작업이 몰리는 구간이 지난 뒤 뒤에서 미리 만든다
     const warmTimer = setTimeout(() => service.warmUp(), WARM_UP_DELAY_MS);
 
     // 왼쪽 Activity Bar 아이콘은 ui 설정이 'panel'일 때만. 설정이 바뀌면 즉시 반영되도록 context key로 관리

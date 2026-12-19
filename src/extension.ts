@@ -2,6 +2,7 @@ import * as vscode from 'vscode';
 import { Feature } from './core/feature';
 import { migrateSettings, SettingScope } from './core/settings';
 import { startDiagnostics } from './core/diagnostics';
+import { startLlm } from './core/llmSetup';
 import { searchEverywhere } from './features/searchEverywhere';
 import { dbConsole } from './features/dbConsole';
 import { Sessions } from './features/dbConsole/sessions';
@@ -95,6 +96,8 @@ export async function activate(context: vscode.ExtensionContext) {
   await moveRenamedSettings().catch(() => undefined);
   // 진단 기록은 기능보다 먼저 (기능이 시작하며 하는 일도 세게)
   context.subscriptions.push(...startDiagnostics(context, () => FEATURES.filter((f) => running.has(f.id)).map((f) => f.name)));
+  // 로컬 LLM 연결 (꺼져 있으면 아무 요청도 하지 않음)
+  context.subscriptions.push(...startLlm(context));
   sync(context);
 
   // 설정 화면에서 체크박스를 바꾸면 창을 다시 열지 않아도 즉시 반영

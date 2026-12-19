@@ -6,20 +6,32 @@ const path = require('path');
 const OUT = path.join(__dirname, '..', '..', 'out', 'features', 'searchEverywhere', 'search');
 const { setRgThreads, threadArgs, inTurn } = require(path.join(OUT, 'rgRun.js'));
 
-test('스레드 인자: 기본 4, 배수, 코어 수를 넘지 않음, 0 이면 붙이지 않음', (t) => {
-  t.after(() => setRgThreads(4));
+const { autoThreads, rgThreads } = require(path.join(OUT, 'rgRun.js'));
+
+test('자동(기본): 코어의 1/3, 최소 2', () => {
+  assert.deepStrictEqual([64, 32, 16, 12, 8, 6, 4, 2, 1].map((c) => autoThreads(c)), [21, 11, 5, 4, 3, 2, 2, 2, 2]);
+});
+
+test('스레드 인자: 0 · 음수 · 없음은 자동, 적은 값 그대로, 배수, 코어 수를 넘지 않음', (t) => {
+  t.after(() => setRgThreads(0));
   const cores = os.cpus().length;
-  setRgThreads(undefined);
-  assert.deepStrictEqual(threadArgs(), ['--threads', String(Math.min(cores, 4))]);
-  assert.deepStrictEqual(threadArgs(2), ['--threads', String(Math.min(cores, 8))]);
+  const auto = Math.min(cores, autoThreads(cores));
+  for (const v of [undefined, 0, -3, NaN]) {
+    setRgThreads(v);
+    assert.strictEqual(rgThreads(), auto, String(v));
+    assert.deepStrictEqual(threadArgs(), ['--threads', String(auto)]);
+  }
+  assert.deepStrictEqual(threadArgs(2), ['--threads', String(Math.min(cores, auto * 2))]);
   setRgThreads(1);
   assert.deepStrictEqual(threadArgs(), ['--threads', '1']);
   setRgThreads(1000);
   assert.deepStrictEqual(threadArgs(), ['--threads', String(cores)]);
+  // 32코어 PC 기준
   setRgThreads(0);
-  assert.deepStrictEqual(threadArgs(), []);
-  setRgThreads(-3);
-  assert.deepStrictEqual(threadArgs(2), []);
+  assert.strictEqual(rgThreads(32), 11);
+  setRgThreads(10);
+  assert.strictEqual(rgThreads(32), 10);
+  assert.strictEqual(rgThreads(4), 4);
 });
 
 test('inTurn: 한 번에 하나씩 차례로, 앞의 것이 실패해도 다음 것이 돈다', async () => {
@@ -50,6 +62,8 @@ test('inTurn: 한 번에 하나씩 차례로, 앞의 것이 실패해도 다음 
 // ── 몰려드는 변경: 잠잠해질 때까지 기다렸다가 한 번만 처리
 const { ClassIndex } = require(path.join(OUT, 'classIndex.js'));
 const { FileIndex } = require(path.join(OUT, 'fileIndex.js'));
+const { findRg } = require('../helpers');
+const RG = findRg();
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function withTimings(cls, values, t) {
@@ -94,11 +108,12 @@ test('클래스 색인: 변경이 끊이지 않아도 MAX_WAIT_MS 를 넘기지 
 });
 
 test('파일별 색인: 몰려드는 변경은 멈춘 뒤 한 번, 200개를 넘으면 전체를 다시 만든다', async (t) => {
+  if (!RG) return t.skip('rg 없음');
   withTimings(FileIndex, { BATCH_MS: 20, QUIET_MS: 80, MAX_WAIT_MS: 5000 }, t);
   const root = path.resolve('/p');
   const calls = [];
   const spec = { name: '시험', accepts: (f) => f.endsWith('.java'), args: (paths, ex) => (calls.push(paths.length), ['--version']), parse: () => new Map() };
-  const idx = new FileIndex(process.execPath, spec);
+  const idx = new FileIndex(RG, spec); // rg --version: 바로 끝남
   await idx.ensure([root], []);
   assert.deepStrictEqual(calls, [1]);
   let flushed = 0;

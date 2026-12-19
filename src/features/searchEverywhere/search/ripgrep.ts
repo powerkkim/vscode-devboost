@@ -1,7 +1,11 @@
 import { spawn } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
-import { threadArgs } from './rgRun';
+import { threadArgs, indexThreadArgs, lowPriority, track } from './rgRun';
+
+/** stderr 를 모아 두는 상한 (rg 가 읽기 오류를 수없이 찍어도 메모리를 쓰지 않게 — VS Code 검색과 같은 방식) */
+const STDERR_MAX = 64 * 1024;
+const addErr = (acc: string, c: string) => (acc.length >= STDERR_MAX ? acc : (acc + c).slice(0, STDERR_MAX));
 
 /**
  * ripgrep(rg) 실행 모듈. vscode 모듈에 의존하지 않아서 단독 테스트가 가능하다.
@@ -191,7 +195,7 @@ export function runRipgrep(rgPath: string, o: RgOptions): Promise<RgMatch[]> {
   return new Promise((resolve, reject) => {
     const results: RgMatch[] = [];
     // 글 검색은 사용자가 기다리므로 색인보다 스레드를 조금 더 쓴다 (그래도 코어를 모두 쓰지는 않는다)
-    const child = spawn(rgPath, [...threadArgs(2), ...buildArgs(o)], { stdio: ['ignore', 'pipe', 'pipe'], cwd: rgCwd(o.roots) });
+    const child = track(spawn(rgPath, [...threadArgs(2), ...buildArgs(o)], { stdio: ['ignore', 'pipe', 'pipe'], cwd: rgCwd(o.roots), windowsHide: true }));
     let buffer = '';
     let done = false;
     let stderr = '';
@@ -235,22 +239,26 @@ export function runRipgrep(rgPath: string, o: RgOptions): Promise<RgMatch[]> {
         finish();
         return;
       }
-      buffer += chunk;
+      // 줄마다 남은 글을 잘라 새로 만들지 않고, 위치만 옮겨 가며 읽는다 (큰 조각에서 느려지지 않게)
+      const s = buffer ? buffer + chunk : chunk;
+      let start = 0;
       let nl: number;
-      while ((nl = buffer.indexOf('\n')) >= 0) {
-        const line = buffer.slice(0, nl);
-        buffer = buffer.slice(nl + 1);
+      while ((nl = s.indexOf('\n', start)) >= 0) {
+        const line = s.slice(start, nl);
+        start = nl + 1;
         results.push(...parseJsonLine(line));
         if (results.length >= o.limit) {
           results.length = o.limit;
+          buffer = '';
           finish();
           return;
         }
       }
+      buffer = start < s.length ? s.slice(start) : '';
       if (!early && (earlyDue || results.length >= EARLY_COUNT)) sendEarly();
     });
     child.stderr.setEncoding('utf8');
-    child.stderr.on('data', (c: string) => (stderr += c));
+    child.stderr.on('data', (c: string) => (stderr = addErr(stderr, c)));
     child.on('error', (e) => {
       if (!done) {
         done = true;
@@ -320,10 +328,14 @@ export function buildListArgs(roots: string[], excludeGlobs: string[]): string[]
 /** 파일 목록 상한. 홈 폴더·드라이브 전체를 열었을 때 수백만 개를 메모리에 올리지 않도록 */
 export const LIST_FILES_MAX = 200000;
 
-/** 워크스페이스 파일 목록 (.gitignore 반영, 최대 LIST_FILES_MAX 개). 절대 경로 */
-export function listFiles(rgPath: string, roots: string[], excludeGlobs: string[], max = LIST_FILES_MAX): Promise<string[]> {
+/**
+ * 워크스페이스 파일 목록 (.gitignore 반영, 최대 LIST_FILES_MAX 개). 절대 경로.
+ * background: 뒤에서 미리 모을 때 — 색인과 같은 스레드 수 · 낮은 우선순위 (차례 기다리기는 부르는 쪽에서 inTurn)
+ */
+export function listFiles(rgPath: string, roots: string[], excludeGlobs: string[], max = LIST_FILES_MAX, background = false): Promise<string[]> {
   return new Promise((resolve, reject) => {
-    const child = spawn(rgPath, [...threadArgs(), ...buildListArgs(roots, excludeGlobs)], { stdio: ['ignore', 'pipe', 'pipe'], cwd: rgCwd(roots) });
+    const child = track(spawn(rgPath, [...(background ? indexThreadArgs() : threadArgs()), ...buildListArgs(roots, excludeGlobs)], { stdio: ['ignore', 'pipe', 'pipe'], cwd: rgCwd(roots), windowsHide: true }));
+    if (background) lowPriority(child);
     const files: string[] = [];
     let rest = '';
     let stderr = '';
@@ -342,7 +354,7 @@ export function listFiles(rgPath: string, roots: string[], excludeGlobs: string[
       }
     });
     child.stderr.setEncoding('utf8');
-    child.stderr.on('data', (c: string) => (stderr += c));
+    child.stderr.on('data', (c: string) => (stderr = addErr(stderr, c)));
     child.on('error', (e) => {
       if (!done) {
         done = true;

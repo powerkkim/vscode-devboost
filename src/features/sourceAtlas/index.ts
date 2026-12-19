@@ -27,8 +27,11 @@ export const sourceAtlas: Feature = {
       }
       const started = Date.now();
       try {
-        const { analyzeSource } = await loadPipeline();
-        const { graph, notes } = analyzeSource(doc.fileName, atlasOptions(folder.uri.fsPath, true));
+        // 단계 사이마다 양보하고 Vite 설정은 자식 프로세스를 기다리며 읽는 비동기 실행 (확장 호스트를 오래 막지 않게)
+        const { analyzeSourceAsync } = await loadPipeline();
+        const result = await analyzeSourceAsync(doc.fileName, atlasOptions(folder.uri.fsPath, true));
+        if (!result) return;
+        const { graph, notes } = result;
         output.clear();
         notes.forEach((n) => output.appendLine(`// ${n}`));
         output.appendLine(`// ${path.basename(doc.fileName)} — 노드 ${graph.nodes.length}, 엣지 ${graph.edges.length}, ${Date.now() - started}ms`);

@@ -516,6 +516,46 @@ test('V2. 파이프라인: 프로브 alias 가 import 해석에 쓰이고, 프�
   assert.ok(off.graph.nodes.some((n) => n.label === 'GET /api/orders'), '정적 alias 해석으로도 동작');
 });
 
+test('V3. 비동기 프로브: 동기와 같은 결과, 기다리는 동안 이벤트 루프를 막지 않는다 · 파이프라인 비동기 실행도 같은 결과', async () => {
+  const { probeVite, probeViteAsync, clearViteProbeCache } = require('../../out/features/sourceAtlas/analyzer/viteProbe.js');
+  const { analyzeSourceAsync } = require('../../out/features/sourceAtlas/pipeline.js');
+  const opts = { viteEntry: path.join(FLOW, '.vite-shim/index.mjs') };
+  clearViteProbeCache();
+  const sync = probeVite(FLOW, opts);
+  clearViteProbeCache();
+  // 먼저 걸어 둔 타이머가 결과보다 먼저 돈다 = 자식 프로세스를 기다리는 동안 이벤트 루프가 막히지 않았다 (spawnSync 였다면 결과가 먼저)
+  let ticked = false;
+  setTimeout(() => (ticked = true), 1);
+  const got = await probeViteAsync(FLOW, opts);
+  assert.deepStrictEqual(got, sync);
+  assert.ok(ticked, '기다리는 동안 타이머가 돌았다');
+  assert.strictEqual(await probeViteAsync(APP, {}), null, 'vite.config 없음');
+  clearViteProbeCache();
+  assert.strictEqual(await probeViteAsync(FLOW, { viteEntry: path.join(FLOW, 'no-such-vite.mjs') }), null, '실패 → null');
+  // 파이프라인: 동기와 비동기 결과가 같다 (fresh 여도 비동기에서 읽은 Vite 결과를 버리지 않는다)
+  const file = path.join(FLOW, 'src/views/OrderPage.vue');
+  const o = { workspaceRoot: FLOW, backend: false, maxUp: 0, fresh: true, vite: opts };
+  const a = analyzeSource(file, o);
+  const b = await analyzeSourceAsync(file, o);
+  assert.deepStrictEqual(b.notes, a.notes);
+  assert.deepStrictEqual(b.graph.meta.vite, a.graph.meta.vite);
+  assert.ok(b.notes.some((n) => n.includes('Vite 설정 읽음')));
+});
+
+test('V4. 비동기 프로브: node 실행 자체가 예외를 던져도 분석이 실패하지 않고 정적 해석으로 (null)', async () => {
+  const { probeViteAsync, clearViteProbeCache } = require('../../out/features/sourceAtlas/analyzer/viteProbe.js');
+  const keep = process.env.DEVBOOST_NODE;
+  process.env.DEVBOOST_NODE = 'no\u0000de'; // spawn 이 동기로 예외를 던지는 값
+  try {
+    clearViteProbeCache();
+    assert.strictEqual(await probeViteAsync(FLOW, { viteEntry: path.join(FLOW, '.vite-shim/index.mjs') }), null);
+  } finally {
+    if (keep === undefined) delete process.env.DEVBOOST_NODE;
+    else process.env.DEVBOOST_NODE = keep;
+    clearViteProbeCache();
+  }
+});
+
 // ───────────── 재검토에서 나온 엣지 케이스 (flow/edge, flow/diamond) ─────────────
 test('R1. export * 순환(배럴)에서 죽지 않고 값이 풀린다 / enum / 기본 인자값 / 부분 확정 baseURL', () => {
   const t0 = Date.now();

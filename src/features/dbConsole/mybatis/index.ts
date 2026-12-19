@@ -101,11 +101,24 @@ class MapperCodeLens implements vscode.CodeLensProvider, vscode.Disposable {
     this.changed.fire();
   }
 
+  /**
+   * 문서별 마지막 파싱 결과 (버전이 같으면 다시 쓰기). 키는 문서 객체 — 닫았다 다시 열면 새 객체라 저절로 새로 읽고,
+   * 닫힌 문서는 메모리에서 저절로 빠진다 (uri 를 키로 쓰면 다시 연 문서의 version 이 1 부터라 옛 결과를 쓸 수 있음)
+   */
+  private readonly parsed = new WeakMap<vscode.TextDocument, { version: number; doc: ReturnType<typeof parseMapper> }>();
+
   provideCodeLenses(document: vscode.TextDocument): vscode.CodeLens[] {
     if (!vscode.workspace.getConfiguration('devBoost.dbConsole.mybatis').get<boolean>('codeLens', true)) return [];
-    const text = document.getText();
-    if (!looksLikeMapper(text)) return [];
-    const doc = parseMapper(text, document.uri.fsPath);
+    // 같은 버전이면 다시 파싱하지 않는다 (VS Code 는 입력할 때마다 CodeLens 를 다시 묻는다 — 큰 mapper 에서 타자가 밀리지 않게)
+    const hit = this.parsed.get(document);
+    let doc: ReturnType<typeof parseMapper> | undefined;
+    if (hit && hit.version === document.version) {
+      doc = hit.doc;
+    } else {
+      const text = document.getText();
+      doc = looksLikeMapper(text) ? parseMapper(text, document.uri.fsPath) : null;
+      this.parsed.set(document, { version: document.version, doc });
+    }
     if (!doc) return [];
     const out: vscode.CodeLens[] = [];
     for (const st of doc.statements) {
