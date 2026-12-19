@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.40.0 - 2026-12-20
+- **로컬 LLM 연결 (기반)** — Ollama · LM Studio 를 같은 방식(OpenAI 호환 API `/v1`)으로. 다음 기능들(패턴 칸 채우기, SQL 초안 등)이 이 연결을 씀
+  - 설정 `devBoost.llm.enabled`(기본 꺼짐 — 꺼 두면 아무 요청도 하지 않음) · `server`(auto · ollama · lmstudio · custom) · `url` · `model`
+  - 명령 `DevBoost: 로컬 LLM 연결 확인 · 모델 고르기`: 응답하는 서버를 찾고(auto: Ollama 11434 → LM Studio 1234), 서버의 모델 목록에서 고르고, JSON 형식 답을 한 번 받아 확인
+  - 모델은 플러그인에 들어 있지 않음 — Ollama(`ollama pull`) 또는 LM Studio 에서 받음
+  - 조심성: 요청은 한 번에 하나, 같은 종류의 새 요청이 오면 기다리던 옛 것은 취소, 모든 요청에 시간 제한(첫 요청 3분 · 이후 1분) · 취소, 서버 찾기는 필요할 때 한 번, JSON 은 두 서버 모두 받는 `json_schema` 방식만
+
 ## 0.39.0 - 2026-12-19
 - **안정성: DevBoost 때문에 VS Code 가 느려지지 않게** — VS Code 소스(검색 · 파일 감시 · git 확장)의 방식을 따름
   - **색인은 창이 포커스일 때만**: 다른 프로그램을 쓰는 동안에는 뒤에서 색인 rg · 파일 목록 rg 를 시작하지 않음 (VS Code git 확장의 "포커스이고 한가할 때"). 포커스를 알아보지 못하는 경우(따로 띄운 창 등)를 위해 최대 2분까지만 기다림

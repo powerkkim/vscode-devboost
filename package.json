@@ -3,7 +3,7 @@
   "displayName": "DevBoost",
   "description": "개발 편의 기능 모음 — 통합 검색(Search Everywhere), MyBatis SQL 실행, DB 스키마·테이블 정의서, JavaScript · 정규식 작업대, Git 동기화(받기 전에 원격과 비교) 등. 기능별로 켜고 끌 수 있음",
   "icon": "resources/icons/devboost.png",
-  "version": "0.39.0",
+  "version": "0.40.0",
   "publisher": "powerkkim",
   "license": "MIT",
   "repository": {
@@ -33,6 +33,10 @@
       {
         "command": "devBoost.diag.report",
         "title": "DevBoost: 진단 보고서 열기"
+      },
+      {
+        "command": "devBoost.llm.check",
+        "title": "DevBoost: 로컬 LLM 연결 확인 · 모델 고르기 (Ollama · LM Studio)"
       },
       {
         "command": "devBoost.searchEverywhere.open",
@@ -460,6 +464,9 @@
         },
         {
           "command": "devBoost.diag.report"
+        },
+        {
+          "command": "devBoost.llm.check"
         },
         {
           "command": "devBoost.searchEverywhere.open",
@@ -1797,6 +1804,38 @@
             "type": "boolean",
             "default": false,
             "markdownDescription": "진단 기록 — VS Code 가 느려질 때 DevBoost 가 무엇을 얼마나 했는지 기록함. 켜면 1초마다 확장 호스트의 지연 · CPU 와 컴퓨터 전체 CPU 를 재고, 일이 있었던 5초 구간을 출력 패널 `DevBoost` 에 한 줄씩 적음 (파일 변경 이벤트 수, 색인 다시 만들기, rg · git 실행 시간). 느려지는 일(예: `git pull`)을 한 뒤 상태바 `진단 기록 중` 을 누르면 최근 30분 보고서가 열림. 꺼 두면 횟수만 세고 타이머 · 출력은 없음. 명령 `DevBoost: 진단 기록 켜기 / 끄기`"
+          }
+        }
+      },
+      {
+        "title": "로컬 LLM",
+        "properties": {
+          "devBoost.llm.enabled": {
+            "type": "boolean",
+            "default": false,
+            "markdownDescription": "로컬 LLM(Ollama · LM Studio)을 쓰는 기능을 켬. 꺼 두면 아무 요청도 하지 않음. 모델은 플러그인에 들어 있지 않으므로 Ollama 또는 LM Studio 를 설치하고 모델을 받아야 함. 명령 `DevBoost: 로컬 LLM 연결 확인 · 모델 고르기` 로 확인 후 켜짐"
+          },
+          "devBoost.llm.server": {
+            "type": "string",
+            "enum": ["auto", "ollama", "lmstudio", "custom"],
+            "enumDescriptions": [
+              "자동 — Ollama(11434) → LM Studio(1234) 순서로 응답하는 쪽",
+              "Ollama (기본 http://localhost:11434/v1)",
+              "LM Studio (기본 http://localhost:1234/v1, 개발자 탭에서 로컬 서버를 켜야 함)",
+              "직접 지정 — `devBoost.llm.url` 의 OpenAI 호환 서버 (회사 서버 등)"
+            ],
+            "default": "auto",
+            "markdownDescription": "로컬 LLM 서버. 둘 다 OpenAI 호환 API(`/v1/chat/completions`)로 연결함"
+          },
+          "devBoost.llm.url": {
+            "type": "string",
+            "default": "",
+            "markdownDescription": "서버 주소. `custom` 이면 필수, Ollama · LM Studio 에서 포트를 바꿨을 때도 적음 (예: `http://localhost:11434` — `/v1` 은 자동으로 붙음)"
+          },
+          "devBoost.llm.model": {
+            "type": "string",
+            "default": "",
+            "markdownDescription": "쓸 모델 이름 (서버마다 이름 형식이 다름). 명령 `DevBoost: 로컬 LLM 연결 확인 · 모델 고르기` 에서 서버의 목록으로 고르면 채워짐"
           }
         }
       },
