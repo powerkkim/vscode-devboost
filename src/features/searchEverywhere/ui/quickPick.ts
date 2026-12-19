@@ -114,7 +114,7 @@ export function openQuickPick(service: SearchService, initialTab: TabId) {
       qp.items = toPickItems(tab, shown.items, shown.groups);
       // 메서드·필드 색인이 아직 만들어지는 중이면 다 되는 대로 다시 검색
       if (r.indexIncomplete) {
-        void service.whenIndexComplete().then(() => {
+        void service.whenIndexComplete(() => myRun !== runId).then(() => {
           if (myRun === runId) void run();
         });
       }

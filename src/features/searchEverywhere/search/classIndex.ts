@@ -301,8 +301,10 @@ function runRgRaw(rgPath: string, args: string[], parser: ClassOutputParser, isS
       resolve(false);
     };
     const timer = isStale ? setInterval(() => isStale() && stop(), STALE_CHECK_MS) : undefined;
+    let got = false;
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', (c: string) => {
+      got = true;
       if (!done) parser.push(c);
     });
     child.on('error', (e) => {
@@ -320,8 +322,9 @@ function runRgRaw(rgPath: string, args: string[], parser: ClassOutputParser, isS
         return;
       }
       // 0=찾음, 1=없음, 2=일부 파일 읽기 실패 → 모두 받은 만큼 쓴다.
-      // 그 밖(백신 · 메모리 부족 등으로 밖에서 끊김)은 일부만 받은 것이므로 실패 → 다음에 다시 만든다
-      if (signal || (code !== null && code > 2)) {
+      // 그 밖(백신 · 메모리 부족 등으로 밖에서 끊김)은 일부만 받은 것이므로 실패 → 다음에 다시 만든다.
+      // Windows 에서 밖에서 끊으면 signal 없이 1 로 끝난다 — rg 는 하나라도 찾으면 0 이므로 "1 인데 출력이 있음" 은 끊긴 것
+      if (signal || (code !== null && code > 2) || (code === 1 && got)) {
         diag.note(`색인 rg 가 도중에 끝남 (${signal ?? code}) — 결과를 버리고 다음에 다시 만듦`);
         reject(new Error(`rg 가 도중에 끝남 (${signal ?? code})`));
         return;
@@ -504,7 +507,11 @@ export class ClassIndex {
     this.timer = setTimeout(() => {
       this.timer = undefined;
       this.firstAt = 0;
-      void this.flush();
+      // 부분 갱신이 실패하면(rg 가 끊김 등) 모아 둔 경로는 이미 비워졌으므로 전체를 다시 만들어 맞춘다
+      this.flush().catch((e) => {
+        diag.note(`클래스 색인 부분 갱신 실패 → 전체 다시 만듦: ${e}`);
+        this.requestRebuild();
+      });
     }, wait);
   }
 

@@ -65,7 +65,10 @@ export class EventBuffer {
     if (this.disposed || this.overflowed) return; // 넘친 뒤에는 "전체 다시" 를 할 때까지 받지 않는다
     const key = this.o.ignoreCase ? path.toLowerCase() : path;
     const prev = this.pending.get(key);
-    if (prev && prev.path !== path) {
+    if (prev && prev.path !== path && this.pending.size >= this.o.maxBuffered) {
+      this.overflowed = true;
+      this.pending.clear();
+    } else if (prev && prev.path !== path) {
       // 대소문자만 다른 경로(Foo.java → foo.java 이름 바꾸기): 합치면 옛 표기가 남으므로 둘 다 남긴다 (VS Code coalesceEvents 와 같음).
       // 앞의 것을 따로 떼어 두고 새 것을 그 뒤에 넣어 순서를 지킨다
       this.pending.delete(key);

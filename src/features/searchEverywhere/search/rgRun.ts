@@ -50,9 +50,14 @@ export function threadArgs(times = 1): string[] {
   return ['--threads', String(Math.min(cores, rgThreads(cores) * times))];
 }
 
-/** 색인 rg 에 붙일 스레드 인자 */
+/**
+ * 색인 rg 에 붙일 스레드 인자. 사용자가 결과를 기다리는 중이면(hurry) 글 검색만큼 (2·4코어 PC 에서 1스레드로 첫 검색이 늦지 않게).
+ * 실행을 시작할 때 정해진다
+ */
 export function indexThreadArgs(): string[] {
-  return ['--threads', String(indexThreads())];
+  const cores = Math.max(1, os.cpus().length);
+  const n = urgent > 0 ? Math.max(indexThreads(cores), Math.min(cores, Math.max(2, rgThreads(cores)))) : indexThreads(cores);
+  return ['--threads', String(n)];
 }
 
 /** 색인 rg 의 우선순위를 낮춘다 (실패해도 무시) */
@@ -107,31 +112,36 @@ process.once('exit', () => killAll());
 /** 색인 rg 를 시작해도 되는 때까지 기다린다 (기본: 바로). SearchService 가 "창이 포커스일 때" 로 바꾼다 */
 let gate: () => Promise<void> = () => Promise.resolve();
 
-/** 기다림을 깨우는 신호: 사용자가 결과를 기다리기 시작했거나(hurry) 조건이 바뀌었을 때(setBackgroundGate) */
-let interrupt = deferred();
-function deferred() {
-  let resolve!: () => void;
-  const promise = new Promise<void>((r) => (resolve = r));
-  return { promise, resolve };
-}
+/**
+ * 기다리는 중인 색인을 깨우는 신호: 사용자가 결과를 기다리기 시작했거나(hurry) 조건이 바뀌었을 때(setBackgroundGate).
+ * 기다리는 쪽마다 깨우는 함수를 등록하고 끝나면 지운다 (끝나지 않는 Promise 에 반응을 쌓아 두지 않게)
+ */
+const waiters = new Set<() => void>();
 function wakeAll() {
-  const old = interrupt;
-  interrupt = deferred();
-  old.resolve();
+  for (const w of [...waiters]) w();
 }
+
+/** 조건이 바뀐 횟수 — 바뀌었을 때만 새 조건으로 다시 기다린다 (깨어날 때마다 gate() 를 새로 부르지 않게) */
+let gateVersion = 0;
 
 /** 조건을 바꾼다. 이미 옛 조건을 기다리던 색인도 깨워 새 조건으로 다시 보게 한다 (기능을 꺼도 대기열이 막히지 않게) */
 export function setBackgroundGate(g: (() => Promise<void>) | undefined) {
   gate = g ?? (() => Promise.resolve());
+  gateVersion++;
   wakeAll();
 }
 
-/** 사용자가 결과를 기다리는 중인 수 — 0 보다 크면 포커스 조건과 쉬는 시간을 건너뛴다 */
+/** 사용자가 결과를 기다리는 중인 수 — 0 보다 크면 포커스 조건과 쉬는 시간을 건너뛰고, 스레드를 글 검색만큼 쓴다 */
 let urgent = 0;
+
+/** 사용자가 결과를 기다리는 중인가 */
+export function isUrgent(): boolean {
+  return urgent > 0;
+}
 
 /**
  * 사용자가 결과를 기다리기 시작할 때 부른다 (검색). 그동안 색인 rg 는 포커스 조건과 쉬는 시간 없이 바로바로 돈다.
- * 돌려받은 함수를 꼭 불러 끝낸다
+ * 돌려받은 함수를 꼭 불러 끝낸다 (여러 번 불러도 한 번만 센다)
  */
 export function hurry(): () => void {
   urgent++;
@@ -147,23 +157,53 @@ export function hurry(): () => void {
 /** 색인 rg 하나가 끝난 뒤 쉬는 시간 = 걸린 시간 × ratio (최대 maxMs). 테스트에서 바꿀 수 있다 */
 export const REST = { ratio: 0.5, maxMs: 3000 };
 
-/** 깨울 수 있는 기다림: until 이 끝나거나, 사용자가 기다리기 시작하면(urgent) 끝난다. 조건이 바뀌면(wake) wait 를 다시 부른다 */
-async function waitUnlessUrgent(wait: () => Promise<unknown>): Promise<void> {
+/** p 가 끝나거나 깨울 때까지. p 가 끝났으면 true */
+function untilDoneOrWoken(p: Promise<unknown>): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
+    const wake = () => {
+      waiters.delete(wake);
+      resolve(false);
+    };
+    waiters.add(wake);
+    p.then(
+      () => {
+        waiters.delete(wake);
+        resolve(true);
+      },
+      () => {
+        waiters.delete(wake);
+        resolve(true);
+      }
+    );
+  });
+}
+
+/** 조건(창 포커스)을 기다린다. 사용자가 기다리기 시작하면 바로 끝. 조건이 바뀌었을 때만 새로 묻는다 */
+async function waitGate(): Promise<void> {
+  let version = -1;
+  let p: Promise<unknown> = Promise.resolve();
   while (urgent === 0) {
-    const wake = interrupt.promise;
-    let finished = false;
-    await Promise.race([
-      Promise.resolve()
-        .then(wait)
-        .catch(() => undefined)
-        .then(() => (finished = true)),
-      wake,
-    ]);
-    if (finished) return;
+    if (version !== gateVersion) {
+      version = gateVersion;
+      p = Promise.resolve().then(gate).catch(() => undefined); // gate 가 바로 예외를 던져도 기다림이 끝난 것으로
+    }
+    if (await untilDoneOrWoken(p)) return;
   }
 }
 
-const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+/** ms 동안 쉰다. 사용자가 기다리기 시작하면 바로 끝. 깨어나도 처음부터 다시 세지 않는다 (끝나는 시각 기준) */
+async function rest(ms: number): Promise<void> {
+  const until = Date.now() + ms;
+  while (urgent === 0) {
+    const left = until - Date.now();
+    if (left <= 0) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const slept = new Promise<void>((r) => (timer = setTimeout(r, left)));
+    const done = await untilDoneOrWoken(slept);
+    if (timer && !done) clearTimeout(timer);
+    if (done) return;
+  }
+}
 
 let tail: Promise<unknown> = Promise.resolve();
 
@@ -175,7 +215,7 @@ let tail: Promise<unknown> = Promise.resolve();
 export function inTurn<T>(run: () => Promise<T>): Promise<T> {
   let started = 0;
   const p = tail
-    .then(() => waitUnlessUrgent(() => gate()))
+    .then(() => waitGate())
     .then(() => {
       started = Date.now();
       return run();
@@ -184,8 +224,8 @@ export function inTurn<T>(run: () => Promise<T>): Promise<T> {
     .catch(() => undefined)
     .then(() => {
       if (!started) return undefined;
-      const rest = Math.min(REST.maxMs, Math.round((Date.now() - started) * REST.ratio));
-      return rest > 0 ? waitUnlessUrgent(() => sleep(rest)) : undefined;
+      const ms = Math.min(REST.maxMs, Math.round((Date.now() - started) * REST.ratio));
+      return ms > 0 ? rest(ms) : undefined;
     });
   return p;
 }

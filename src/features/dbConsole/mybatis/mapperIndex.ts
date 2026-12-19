@@ -101,7 +101,10 @@ export class MapperIndex implements vscode.Disposable {
       })();
       this.building = p;
       p.catch(() => {
-        if (this.building === p) this.building = undefined; // 실패하면 다음에 다시
+        if (this.building !== p) return;
+        this.building = undefined; // 실패하면 다음에 다시
+        this.pending.clear();
+        this.removed.clear();
       });
     }
     return this.building;

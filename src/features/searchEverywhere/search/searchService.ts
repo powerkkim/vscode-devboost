@@ -94,7 +94,7 @@ const ALL_TEXT_DELAY_MS = 150;
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 /** 포커스를 기다리는 최대 시간 — 따로 띄운 검색 창 등에서 포커스를 알아보지 못해도 색인이 영영 멈추지는 않게 */
-const FOCUS_WAIT_MAX_MS = 30_000;
+const FOCUS_WAIT_MAX_MS = 120_000;
 
 /** 이 VS Code 창이 포커스일 때까지 (이미 포커스면 바로, 최대 FOCUS_WAIT_MAX_MS) */
 function whenWindowFocused(): Promise<void> {
@@ -286,6 +286,8 @@ export class SearchService implements vscode.Disposable {
 
   /** 기능을 끌 때: 감시 · 예약을 멈추고 돌던 rg 를 모두 끝낸다 */
   private disposed = false;
+  /** 뒤에서 모을 파일 목록이 아직 차례를 기다리는 중 (사용자가 기다리면 버리고 바로 모은다) */
+  private fileListQueued = false;
 
   dispose() {
     this.disposed = true;
@@ -632,6 +634,11 @@ export class SearchService implements vscode.Disposable {
     if (this.fileCache) {
       return this.fileCache;
     }
+    // 뒤에서 모으려고 차례를 기다리는 중인데 사용자가 파일 목록을 기다리면: 그 차례를 버리고 바로 모은다 (색인 뒤로 밀리지 않게)
+    if (!background && this.fileListQueued) {
+      this.fileListQueued = false;
+      this.fileCachePromise = undefined;
+    }
     if (!this.fileCachePromise) {
       const globs = excludeGlobs();
       const rg = this.getRipgrep();
@@ -641,8 +648,13 @@ export class SearchService implements vscode.Disposable {
         return Promise.resolve(vscode.workspace.findFiles('**/*', exclude, 20000));
       };
       let listed = () => {};
+      let superseded = false;
       const viaRg = () => {
-        if (this.disposed) return Promise.resolve([] as vscode.Uri[]); // 차례를 기다리는 동안 기능이 꺼짐
+        if (background) {
+          if (this.fileCachePromise !== p) superseded = true; // 사용자가 기다려 이미 바로 모음
+          else this.fileListQueued = false;
+        }
+        if (this.disposed || superseded) return Promise.resolve([] as vscode.Uri[]); // 차례를 기다리는 동안 기능이 꺼졌거나 필요 없어짐
         listed = diag.start('파일 목록 모으기');
         // rg 는 여러 스레드로 훑어 순서가 매번 달라서, 같은 점수의 파일이 항상 같은 순서로 나오게 경로순으로 정렬
         return listFiles(rg!, roots, globs, undefined, background).then((paths) => paths.sort().map((f) => vscode.Uri.file(f)));
@@ -653,12 +665,14 @@ export class SearchService implements vscode.Disposable {
           return viaFindFiles();
         })
         .then((files) => {
+          if (superseded) return files;
           listed();
           diag.note(`파일 목록 모으기 끝 — 파일 ${files.length}개, 폴더 ${roots.length}곳, 제외 규칙 ${globs.length}개 · 많은 곳: ${topFolders(files.map((u) => u.fsPath), roots)}`);
           if (this.fileCachePromise === p) this.fileCache = files;
           return files;
         });
       this.fileCachePromise = p;
+      if (background && rg && roots.length) this.fileListQueued = true;
     }
     return this.fileCachePromise;
   }
@@ -730,8 +744,16 @@ export class SearchService implements vscode.Disposable {
    * (VS Code 시작 때 만들지 않는 이유: 다른 확장이 프로젝트를 불러오는 동안 디스크·CPU 를 나눠 쓰게 됨)
    */
   /** 메서드·필드 색인이 끝날 때 (색인이 없거나 이미 끝났으면 바로) */
-  whenIndexComplete(): Promise<void> {
-    return this.classIndex ? this.classIndex.whenMembersDone() : Promise.resolve();
+  whenIndexComplete(isStale: () => boolean = () => false): Promise<void> {
+    const idx = this.classIndex;
+    if (!idx) return Promise.resolve();
+    // 화면이 다시 검색하려고 기다리는 동안도 "사용자가 기다리는 중" — 쉬는 시간 · 포커스 조건 없이. 더 새 검색이 오거나 창이 닫히면 놓는다
+    const release = hurry();
+    const timer = setInterval(() => isStale() && release(), 250);
+    return idx.whenMembersDone().finally(() => {
+      clearInterval(timer);
+      release();
+    });
   }
 
   warmUp() {

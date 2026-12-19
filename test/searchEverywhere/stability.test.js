@@ -347,3 +347,107 @@ test('색인 rg 가 밖에서 강제로 끝나면 일부 결과를 쓰지 않고
   assert.ok(retried);
   idx.dispose();
 });
+
+// ───────────── 2차 재리뷰 수정 확인 ─────────────
+
+test('포커스 대기: 깨어나도(hurry 후 바로 놓음) 조건을 다시 묻지 않는다 — 조건이 바뀔 때만', async (t) => {
+  withRest(t, 0, 0);
+  let asked = 0;
+  let open;
+  const opened = new Promise((r) => (open = r));
+  rgRun.setBackgroundGate(() => (asked++, opened));
+  t.after(() => rgRun.setBackgroundGate(undefined));
+  let ran = false;
+  const p = rgRun.inTurn(async () => (ran = true));
+  await wait(10);
+  for (let i = 0; i < 5; i++) rgRun.hurry()(); // 잡았다 바로 놓기
+  await wait(10);
+  assert.strictEqual(asked, 1, `조건을 ${asked}번 물음`);
+  open();
+  await p;
+  assert.ok(ran);
+});
+
+test('쉬는 시간: 중간에 깨워도(조건 바뀜) 처음부터 다시 세지 않는다', async (t) => {
+  withRest(t, 1, 1000);
+  t.after(() => rgRun.setBackgroundGate(undefined));
+  const t0 = Date.now();
+  await rgRun.inTurn(() => wait(200)); // 다음 것은 200ms 쉰 뒤
+  const second = rgRun.inTurn(async () => Date.now());
+  await wait(120);
+  rgRun.setBackgroundGate(undefined); // 깨움
+  const startedAt = await second;
+  const restMs = startedAt - t0 - 200;
+  assert.ok(restMs < 300, `쉰 시간 ${restMs}ms (다시 셌다면 320ms 이상)`);
+});
+
+test('사용자가 기다리는 중에는 색인 rg 스레드를 글 검색만큼 (최소 2, 코어 수 이하)', (t) => {
+  t.after(() => rgRun.setRgThreads(0));
+  rgRun.setRgThreads(0);
+  const cores = os.cpus().length;
+  const bg = Number(rgRun.indexThreadArgs()[1]);
+  assert.strictEqual(bg, rgRun.indexThreads());
+  const release = rgRun.hurry();
+  const fg = Number(rgRun.indexThreadArgs()[1]);
+  release();
+  assert.strictEqual(fg, Math.max(bg, Math.min(cores, Math.max(2, rgRun.rgThreads()))));
+  assert.strictEqual(Number(rgRun.indexThreadArgs()[1]), bg, '놓으면 원래대로');
+});
+
+test('이벤트: 대소문자를 번갈아 바꿔도 쌓아 두는 상한을 넘지 않는다', async () => {
+  let overflow = 0;
+  const buf = new EventBuffer(() => {}, () => overflow++, { delayMs: 1000, maxBuffered: 100, ignoreCase: true });
+  for (let i = 0; i < 5000; i++) buf.push(i % 2 ? '/A.java' : '/a.java', 'change');
+  assert.ok(buf.size <= 100, `쌓인 수 ${buf.size}`);
+  buf.dispose();
+});
+
+test('색인 rg 가 출력을 낸 뒤 1 로 끝나면(Windows 에서 밖에서 끊긴 모양) 실패로 본다', async (t) => {
+  if (process.platform === 'win32') return t.skip('Windows');
+  withRest(t, 0, 0);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'devboost-code1-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const rg = path.join(dir, 'rg');
+  fs.writeFileSync(rg, `#!/bin/sh\nprintf 'partial output\\n'\nexit 1\n`);
+  fs.chmodSync(rg, 0o755);
+  const idx = new ClassIndex(rg);
+  await assert.rejects(idx.ensure(['/x'], []), /도중에 끝남/);
+  idx.dispose();
+  // 출력 없이 1 = 찾은 것 없음 → 정상
+  fs.writeFileSync(rg, `#!/bin/sh\nexit 1\n`);
+  const idx2 = new ClassIndex(rg);
+  await idx2.ensure(['/x'], []);
+  assert.strictEqual(idx2.ready, true);
+  idx2.dispose();
+});
+
+test('부분 갱신이 실패하면 처리되지 않은 오류로 남기지 않고 전체를 다시 만든다', async (t) => {
+  if (process.platform === 'win32' || !RG) return t.skip('Windows · rg 없음');
+  withRest(t, 0, 0);
+  const keep = { BATCH_MS: ClassIndex.BATCH_MS, QUIET_MS: ClassIndex.QUIET_MS };
+  Object.assign(ClassIndex, { BATCH_MS: 10, QUIET_MS: 30 });
+  t.after(() => Object.assign(ClassIndex, keep));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'devboost-flushfail-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(dir, 'A.java'), 'class A {}\n');
+  const idx = new ClassIndex(RG);
+  await idx.ensure([dir], []);
+  await idx.whenMembersDone();
+  const bad = path.join(dir, 'badrg');
+  fs.writeFileSync(bad, `#!/bin/sh\nkill -9 $$\n`);
+  fs.chmodSync(bad, 0o755);
+  idx.rgPath = bad; // 이후 rg 는 끊김
+  let rebuilt = 0;
+  const real = idx.ensure.bind(idx);
+  idx.ensure = (...a) => (rebuilt++, real(...a));
+  const unhandled = [];
+  const onUnhandled = (e) => unhandled.push(e);
+  process.on('unhandledRejection', onUnhandled);
+  t.after(() => process.off('unhandledRejection', onUnhandled));
+  fs.writeFileSync(path.join(dir, 'A.java'), 'class A2 {}\n');
+  idx.queueUpdate(path.join(dir, 'A.java'));
+  await wait(300);
+  assert.deepStrictEqual(unhandled, []);
+  assert.ok(rebuilt >= 1, '전체 다시 만들기 요청');
+  idx.dispose();
+});

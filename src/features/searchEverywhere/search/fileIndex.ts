@@ -67,7 +67,8 @@ function runRgTextRaw(rgPath: string, args: string[], cwd?: string, isStale?: ()
     child.on('close', (code, signal) => {
       if (isStale?.()) return finish(undefined); // 필요 없어져 끊김
       // 0=찾음, 1=없음, 2=일부 읽기 실패 → 받은 만큼 쓴다. 그 밖(밖에서 끊김)은 일부만 받은 것이므로 실패 → 다음에 다시
-      if (signal || (code !== null && code > 2)) return finish(undefined, new Error(`rg 가 도중에 끝남 (${signal ?? code})`));
+      // Windows 에서 밖에서 끊으면 signal 없이 1 로 끝난다 — rg 는 하나라도 찾으면 0 이므로 "1 인데 출력이 있음" 은 끊긴 것
+      if (signal || (code !== null && code > 2) || (code === 1 && chunks.length > 0)) return finish(undefined, new Error(`rg 가 도중에 끝남 (${signal ?? code})`));
       finish(chunks.join(''));
     });
   });
@@ -195,7 +196,8 @@ export class FileIndex<E> {
     this.timer = setTimeout(() => {
       this.timer = undefined;
       this.firstAt = 0;
-      void this.flush();
+      // 부분 갱신이 실패하면 모아 둔 파일은 이미 비워졌으므로 전체를 다시 만들어 맞춘다
+      this.flush().catch(() => this.requestRebuild());
     }, wait);
   }
 
