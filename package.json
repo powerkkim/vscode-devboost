@@ -1836,6 +1836,7 @@
             "markdownDescription": "서버 주소. `custom` 이면 필수, Ollama · LM Studio 에서 포트를 바꿨을 때도 적음 (예: `http://127.0.0.1:11434` — `/v1` 은 자동으로 붙음, localhost 는 127.0.0.1 로 바꿔 씀). 이 PC 밖의 주소는 처음 쓸 때 코드 전송 허락을 받음"
           },
           "devBoost.llm.model": {
+            "scope": "application",
             "type": "string",
             "default": "",
             "markdownDescription": "쓸 모델 이름 (서버마다 이름 형식이 다름). 명령 `DevBoost: 로컬 LLM 연결 확인 · 모델 고르기` 에서 서버의 목록으로 고르면 채워짐"
