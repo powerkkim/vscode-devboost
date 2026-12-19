@@ -748,12 +748,13 @@ export class SearchService implements vscode.Disposable {
     const idx = this.classIndex;
     if (!idx) return Promise.resolve();
     // 화면이 다시 검색하려고 기다리는 동안도 "사용자가 기다리는 중" — 쉬는 시간 · 포커스 조건 없이. 더 새 검색이 오거나 창이 닫히면 놓는다
-    const release = hurry();
-    const timer = setInterval(() => isStale() && release(), 250);
-    return idx.whenMembersDone().finally(() => {
+    const hold = hurry();
+    const release = () => {
       clearInterval(timer);
-      release();
-    });
+      hold();
+    };
+    const timer = setInterval(() => isStale() && release(), 250);
+    return idx.whenMembersDone().finally(release);
   }
 
   warmUp() {
