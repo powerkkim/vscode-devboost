@@ -2,7 +2,7 @@ import { buildAtlasGraph } from './analyzer/graphBuilder';
 import { attachAncestors, clearReverseCache } from './analyzer/reverse';
 import { Resolver } from './analyzer/resolver';
 import { FlowEngine } from './analyzer/flow/engine';
-import { probeVite, clearViteProbeCache, ProbeOptions, ViteInfo } from './analyzer/viteProbe';
+import { probeVite, probeViteAsync, clearViteProbeCache, ProbeOptions, ViteInfo } from './analyzer/viteProbe';
 import * as fs from 'fs';
 import * as path from 'path';
 import { attachBackend } from './backend/attach';
@@ -42,6 +42,8 @@ export type ProgressFn = (step: AnalysisStep) => void;
 
 interface Phase {
   label: string;
+  /** 비동기 실행에서 run 전에 기다릴 일 (자식 프로세스 등 확장 호스트를 막지 않고 할 수 있는 것) */
+  prepare?: () => Promise<void>;
   run: () => void;
 }
 
@@ -51,11 +53,20 @@ function phases(rootFile: string, opts: PipelineOptions, out: { graph?: AtlasGra
   let projectDir = '';
   let aliases: Record<string, string> = {};
   let engine: FlowEngine;
+  let prepared = false;
   const list: Phase[] = [
     {
       label: 'Vite 설정 읽는 중',
-      run: () => {
+      // 비동기 실행: 자식 node 로 vite 설정을 읽는 동안(최대 15초) 확장 호스트를 막지 않게 먼저 캐시에 넣는다 → run 의 probeVite 는 캐시만 읽음
+      prepare: async () => {
+        prepared = true; // 캐시는 여기서 비웠으므로 run 에서 다시 비우지 않는다 (방금 읽은 Vite 결과가 사라지지 않게)
         if (opts.fresh) clearAtlasCaches();
+        if (opts.vite === false) return;
+        const dir = new Resolver({ workspaceRoot: opts.workspaceRoot, aliases: opts.aliases }).findProjectDir(path.resolve(rootFile));
+        await probeViteAsync(dir, opts.vite ?? {});
+      },
+      run: () => {
+        if (opts.fresh && !prepared) clearAtlasCaches();
         // Vite 설정을 프로젝트의 vite 로 실제로 읽어 alias·proxy 를 얻는다 (못 읽으면 정적 해석)
         const probeResolver = new Resolver({ workspaceRoot: opts.workspaceRoot, aliases: opts.aliases });
         projectDir = probeResolver.findProjectDir(path.resolve(rootFile));
@@ -141,6 +152,10 @@ export async function analyzeSourceAsync(
     await new Promise((r) => setTimeout(r, 15));
     // 기다리는 동안 새 분석이 시작됐거나 창이 닫혔으면, 무거운 단계를 돌리지 않고 끝낸다
     if (isCancelled?.()) return null;
+    if (list[i].prepare) {
+      await list[i].prepare!();
+      if (isCancelled?.()) return null;
+    }
     list[i].run();
   }
   return isCancelled?.() ? null : { graph: out.graph!, notes: out.notes };

@@ -6,7 +6,7 @@
  */
 import * as fs from 'fs';
 import * as path from 'path';
-import { spawnSync } from 'child_process';
+import { spawn, spawnSync } from 'child_process';
 
 export interface ViteAlias {
   find: string;
@@ -83,7 +83,19 @@ function findScript(): string | null {
   return candidates.find((c) => fs.existsSync(c)) ?? null;
 }
 
-export function probeVite(projectDir: string, opts: ProbeOptions = {}): ViteInfo | null {
+/** 프로브 실행 결과(stdout) → ViteInfo. 플러그인이 stdout 에 로그를 찍어도 마지막 줄의 마커 뒤 JSON 만 읽는다 */
+function parseProbe(configFile: string, stdout: string): ViteInfo | null {
+  try {
+    const line = stdout.split('\n').reverse().find((l) => l.startsWith('__DEVBOOST_VITE__')) ?? '';
+    const j = JSON.parse(line.slice('__DEVBOOST_VITE__'.length));
+    return { configFile, base: j.base ?? '/', aliases: j.aliases ?? [], proxies: j.proxies ?? [] };
+  } catch {
+    return null;
+  }
+}
+
+/** 프로브할 대상. 캐시에 있으면 hit, 실행할 수 없으면 run 없음 */
+function prepareProbe(projectDir: string, opts: ProbeOptions) {
   const configFile = findViteConfig(projectDir);
   if (!configFile) return null;
   let mtime = 0;
@@ -93,34 +105,84 @@ export function probeVite(projectDir: string, opts: ProbeOptions = {}): ViteInfo
     return null;
   }
   const hit = cache.get(configFile);
-  if (hit && hit.mtime === mtime) return hit.info;
-
-  let info: ViteInfo | null = null;
+  if (hit && hit.mtime === mtime) return { configFile, mtime, hit };
   const entry = opts.viteEntry ?? findViteEntry(projectDir);
   const script = opts.script ?? findScript();
-  if (entry && script) {
+  const args = entry && script ? [script, projectDir, configFile, entry] : undefined;
+  return { configFile, mtime, hit: undefined, args };
+}
+
+const probeEnv = () => ({ ...process.env, ELECTRON_RUN_AS_NODE: '1', NODE_OPTIONS: '' });
+
+export function probeVite(projectDir: string, opts: ProbeOptions = {}): ViteInfo | null {
+  const pre = prepareProbe(projectDir, opts);
+  if (!pre) return null;
+  if (pre.hit) return pre.hit.info;
+  let info: ViteInfo | null = null;
+  if (pre.args) {
+    const args = pre.args;
     // PATH 의 node 를 먼저, 없으면(ENOENT) VS Code 자신의 Node(ELECTRON_RUN_AS_NODE) 로
-    const run = (cmd: string) => spawnSync(cmd, [script, projectDir, configFile, entry], {
+    const run = (cmd: string) => spawnSync(cmd, args, {
       cwd: projectDir, encoding: 'utf8', timeout: opts.timeoutMs ?? 15000, maxBuffer: 16 * 1024 * 1024,
-      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', NODE_OPTIONS: '' },
-      windowsHide: true,
+      env: probeEnv(), windowsHide: true,
     });
     let r = run(process.env.DEVBOOST_NODE ?? 'node');
     if (r.error && (r.error as NodeJS.ErrnoException).code === 'ENOENT' && process.execPath && !process.env.DEVBOOST_NODE) {
       r = run(process.execPath);
     }
-    if (r.status === 0 && r.stdout) {
-      try {
-        // 플러그인이 stdout 에 로그를 찍어도 마지막 줄의 마커 뒤 JSON 만 읽는다
-        const line = r.stdout.split('\n').reverse().find((l) => l.startsWith('__DEVBOOST_VITE__')) ?? '';
-        const j = JSON.parse(line.slice('__DEVBOOST_VITE__'.length));
-        info = { configFile, base: j.base ?? '/', aliases: j.aliases ?? [], proxies: j.proxies ?? [] };
-      } catch {
-        info = null;
-      }
-    }
+    if (r.status === 0 && r.stdout) info = parseProbe(pre.configFile, r.stdout);
   }
-  cache.set(configFile, { mtime, info });
+  cache.set(pre.configFile, { mtime: pre.mtime, info });
+  return info;
+}
+
+/** 자식 프로세스를 기다리는 동안 확장 호스트를 막지 않는 실행. 결과는 stdout (실패 · 시간 초과면 undefined, 명령이 없으면 'ENOENT') */
+function runAsync(cmd: string, args: string[], cwd: string, timeoutMs: number): Promise<string | undefined | 'ENOENT'> {
+  return new Promise((resolve) => {
+    let out = '';
+    let done = false;
+    const finish = (v: string | undefined | 'ENOENT') => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve(v);
+    };
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(cmd, args, { cwd, env: probeEnv(), windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+    } catch {
+      finish(undefined);
+      return;
+    }
+    const timer = setTimeout(() => {
+      child.kill();
+      finish(undefined);
+    }, timeoutMs);
+    child.stdout!.setEncoding('utf8');
+    child.stdout!.on('data', (c: string) => {
+      if (out.length < 16 * 1024 * 1024) out += c;
+    });
+    child.on('error', (e) => finish((e as NodeJS.ErrnoException).code === 'ENOENT' ? 'ENOENT' : undefined));
+    child.on('close', (code) => finish(code === 0 ? out : undefined));
+  });
+}
+
+/**
+ * probeVite 와 같은 일을 확장 호스트를 막지 않고 한다 (자식 node 가 vite 설정을 읽는 수 초 동안).
+ * 결과는 같은 캐시에 넣으므로 이어서 부르는 probeVite 는 바로 캐시를 돌려준다
+ */
+export async function probeViteAsync(projectDir: string, opts: ProbeOptions = {}): Promise<ViteInfo | null> {
+  const pre = prepareProbe(projectDir, opts);
+  if (!pre) return null;
+  if (pre.hit) return pre.hit.info;
+  let info: ViteInfo | null = null;
+  if (pre.args) {
+    const timeout = opts.timeoutMs ?? 15000;
+    let r = await runAsync(process.env.DEVBOOST_NODE ?? 'node', pre.args, projectDir, timeout);
+    if (r === 'ENOENT' && process.execPath && !process.env.DEVBOOST_NODE) r = await runAsync(process.execPath, pre.args, projectDir, timeout);
+    if (r && r !== 'ENOENT') info = parseProbe(pre.configFile, r);
+  }
+  cache.set(pre.configFile, { mtime: pre.mtime, info });
   return info;
 }
 

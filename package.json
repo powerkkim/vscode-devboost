@@ -3,7 +3,7 @@
   "displayName": "DevBoost",
   "description": "개발 편의 기능 모음 — 통합 검색(Search Everywhere), MyBatis SQL 실행, DB 스키마·테이블 정의서, JavaScript · 정규식 작업대, Git 동기화(받기 전에 원격과 비교) 등. 기능별로 켜고 끌 수 있음",
   "icon": "resources/icons/devboost.png",
-  "version": "0.38.5",
+  "version": "0.39.0",
   "publisher": "powerkkim",
   "license": "MIT",
   "repository": {
@@ -1275,7 +1275,7 @@
             "default": 0,
             "minimum": 0,
             "maximum": 64,
-            "markdownDescription": "색인 · 파일 목록을 만들 때 검색 프로그램(ripgrep)이 쓰는 스레드 수. **0 = 자동** (CPU 코어의 1/3, 최소 2 — 32코어 11, 16코어 5, 8코어 3). CPU 코어를 모두 쓰면 색인을 만드는 동안 컴퓨터 전체가 느려지므로 제한함. 글 검색은 이 값의 두 배까지 씀. 코어 수보다 크게 적으면 코어 수만큼(제한 없음). 색인은 한 번에 하나씩 차례로 만듦"
+            "markdownDescription": "색인 · 파일 목록을 만들 때 검색 프로그램(ripgrep)이 쓰는 스레드 수. **0 = 자동** (CPU 코어의 1/3, 최소 2 — 32코어 11, 16코어 5, 8코어 3). CPU 코어를 모두 쓰면 색인을 만드는 동안 컴퓨터 전체가 느려지므로 제한함. 글 검색은 이 값의 두 배까지 씀. 코어 수보다 크게 적으면 코어 수만큼(제한 없음). 색인은 한 번에 하나씩, 이 창이 포커스일 때만, 하나가 끝나면 잠깐 쉬었다가 만듦"
           },
           "devBoost.searchEverywhere.exclude": {
             "type": "array",

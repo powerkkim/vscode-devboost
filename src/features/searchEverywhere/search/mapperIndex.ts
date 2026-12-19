@@ -167,6 +167,18 @@ export class MapperIndex {
     this.java.removeFile(file);
   }
 
+  /** 무엇이 바뀌었는지 모를 때 (감시 이벤트가 넘침) — 잠잠해진 뒤 전체를 다시 만든다 */
+  requestRebuild() {
+    this.xml.requestRebuild();
+    this.java.requestRebuild();
+  }
+
+  /** 기능을 끌 때: 예약을 지우고 돌던 rg 를 끊는다 */
+  dispose() {
+    this.xml.dispose();
+    this.java.dispose();
+  }
+
   /** 예약된 갱신 처리 (테스트에서 직접 부를 수 있음) */
   async flush(): Promise<void> {
     const started = Date.now();

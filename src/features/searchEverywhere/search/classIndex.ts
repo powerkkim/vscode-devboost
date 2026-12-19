@@ -3,7 +3,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { rgCwd } from './ripgrep';
 import { diag } from '../../../core/diag';
-import { inTurn, threadArgs } from './rgRun';
+import { inTurn, threadArgs, track } from './rgRun';
 
 /**
  * 프로젝트 심볼 색인. 언어 서버 없이 rg 로 선언 줄만 모아 메모리에 둔다.
@@ -157,31 +157,60 @@ function makeInterner() {
   };
 }
 
-export function parseClassOutput(out: string): Map<string, ClassEntry[]> {
-  const byFile = new Map<string, ClassEntry[]>();
-  const intern = makeInterner();
-  const pkgOf = new Map<string, string>();
-  const classOf = new Map<string, string>(); // 파일별 마지막으로 나온 클래스 (메서드·필드의 소속)
-  let lastRaw = '';
-  let file = '';
-  for (const raw of out.split('\n')) {
+/**
+ * rg 출력을 받는 대로 줄 단위로 읽어 파일별 항목으로 만든다.
+ * 출력 전체(수십 MB)를 모았다가 split 하면 같은 내용이 메모리에 2~3벌 생기므로, 조각이 올 때마다 줄을 처리하고 버린다.
+ * 여러 번의 rg 실행(부분 갱신)을 한 파서로 이어 받을 수 있다 — 실행이 끝날 때마다 endRun()
+ */
+export class ClassOutputParser {
+  readonly byFile = new Map<string, ClassEntry[]>();
+  private readonly intern = makeInterner();
+  private readonly pkgOf = new Map<string, string>();
+  /** 파일별 마지막으로 나온 클래스 (메서드·필드의 소속) */
+  private readonly classOf = new Map<string, string>();
+  private lastRaw = '';
+  private file = '';
+  /** 아직 줄바꿈이 오지 않은 마지막 조각 */
+  private rest = '';
+
+  /** rg 출력 조각 */
+  push(chunk: string) {
+    const s = this.rest ? this.rest + chunk : chunk;
+    let start = 0;
+    let nl: number;
+    while ((nl = s.indexOf('\n', start)) >= 0) {
+      this.line(s.slice(start, nl));
+      start = nl + 1;
+    }
+    this.rest = start < s.length ? s.slice(start) : '';
+  }
+
+  /** rg 한 번이 끝났을 때 (줄바꿈 없이 끝난 마지막 줄) */
+  endRun() {
+    if (this.rest) this.line(this.rest);
+    this.rest = '';
+  }
+
+  private line(raw: string) {
+    const { intern, pkgOf, classOf, byFile } = this;
     const z = raw.indexOf('\0');
-    if (z < 0) continue;
+    if (z < 0) return;
     // 키는 path.normalize: 감시자(fsPath)가 주는 경로와 구분자를 맞춘다 (Windows 에서 rg 가 '/' 를 섞어 낼 수 있음).
     // 한 파일의 줄은 이어서 나오므로 경로 문자열은 파일마다 하나만 만든다 (메서드가 수십만 개일 때 메모리)
     const rawFile = raw.slice(0, z);
-    if (rawFile !== lastRaw) {
-      lastRaw = rawFile;
-      file = intern(path.normalize(rawFile));
+    if (rawFile !== this.lastRaw) {
+      this.lastRaw = rawFile;
+      this.file = intern(path.normalize(rawFile));
     }
+    const file = this.file;
     const rest = raw.slice(z + 1).replace(/\r$/, '');
     const colon = rest.indexOf(':');
-    if (colon < 0) continue;
+    if (colon < 0) return;
     const line = Number(rest.slice(0, colon)) - 1;
     const [pkg, enumClass, word, name, kfun, jsFn, jsVar, jsMethod, jsProp, topVar, topObj, topArr, mtype, mname, , fname] = rest.slice(colon + 1).split('\t');
     if (pkg) {
       if (pkg !== 'object') pkgOf.set(file, intern(pkg)); // Scala `package object util` 은 패키지 선언이 아님
-      continue;
+      return;
     }
     let entry: ClassEntry | undefined;
     if (name) {
@@ -200,7 +229,7 @@ export function parseClassOutput(out: string): Map<string, ClassEntry[]> {
         const list = byFile.get(file) ?? [];
         for (const v of vars) list.push({ name: intern(v), kind: 'variable', container, file, line, pkg: pkgOf.get(file) ?? '' });
         byFile.set(file, list);
-        continue;
+        return;
       }
       const member: [string, MemberKind] | undefined =
         js ? [js, 'method']
@@ -214,12 +243,19 @@ export function parseClassOutput(out: string): Map<string, ClassEntry[]> {
         entry = { name: intern(member[0]), kind: member[1], container, file, line, pkg: pkgOf.get(file) ?? '' };
       }
     }
-    if (!entry) continue;
+    if (!entry) return;
     const list = byFile.get(file) ?? [];
     list.push(entry);
     byFile.set(file, list);
   }
-  return byFile;
+}
+
+/** rg 출력 전체 → 파일별 항목 (테스트 · 작은 출력용) */
+export function parseClassOutput(out: string): Map<string, ClassEntry[]> {
+  const p = new ClassOutputParser();
+  p.push(out);
+  p.endRun();
+  return p.byFile;
 }
 
 /** 구조 분해 안쪽 → 변수 이름들. `a, b: c, d = 1, ...rest` → a, c, d, rest (안쪽에 또 {} [] 가 있으면 그 부분은 건너뜀) */
@@ -236,33 +272,38 @@ export function destructuredNames(inner: string): string[] {
   return out;
 }
 
-/** rg 를 돌려 출력 전체를 받는다. isStale() 이 true 가 되면 끊고 undefined */
-function runRg(rgPath: string, args: string[], isStale?: () => boolean, cwd?: string): Promise<string | undefined> {
-  // 색인용 rg 는 한 번에 하나씩, 스레드 수를 제한해서 (컴퓨터를 독차지하지 않게)
+/**
+ * rg 를 돌려 출력을 parser 에 흘려 넣는다. isStale() 이 true 가 되면 끊고 false (끝까지 읽었으면 true).
+ * 색인용 rg 는 한 번에 하나씩, 스레드 수를 제한해서, 창이 포커스일 때 (컴퓨터를 독차지하지 않게)
+ */
+function runRg(rgPath: string, args: string[], parser: ClassOutputParser, isStale?: () => boolean, cwd?: string): Promise<boolean> {
   return inTurn(() => {
-    if (isStale?.()) return Promise.resolve(undefined); // 차례를 기다리는 동안 필요 없어짐
+    if (isStale?.()) return Promise.resolve(false); // 차례를 기다리는 동안 필요 없어짐
     const end = diag.start('rg 실행 (클래스 색인)');
-    return runRgRaw(rgPath, [...threadArgs(), ...args], isStale, cwd).finally(end);
+    return runRgRaw(rgPath, [...threadArgs(), ...args], parser, isStale, cwd).finally(end);
   });
 }
 
-function runRgRaw(rgPath: string, args: string[], isStale?: () => boolean, cwd?: string): Promise<string | undefined> {
+/** 쓸모없어졌는지 확인하는 간격 */
+const STALE_CHECK_MS = 50;
+
+function runRgRaw(rgPath: string, args: string[], parser: ClassOutputParser, isStale?: () => boolean, cwd?: string): Promise<boolean> {
   return new Promise((resolve, reject) => {
-    const child = spawn(rgPath, args, { stdio: ['ignore', 'pipe', 'ignore'], cwd });
-    const chunks: string[] = [];
+    const child = track(spawn(rgPath, args, { stdio: ['ignore', 'pipe', 'ignore'], cwd, windowsHide: true }));
     let done = false;
-    const timer = isStale
-      ? setInterval(() => {
-          if (isStale() && !done) {
-            done = true;
-            clearInterval(timer);
-            child.kill();
-            resolve(undefined);
-          }
-        }, 50)
-      : undefined;
+    const stop = () => {
+      if (done) return;
+      done = true;
+      if (timer) clearInterval(timer);
+      child.kill();
+      diag.count('색인 rg 중단 (필요 없어짐)');
+      resolve(false);
+    };
+    const timer = isStale ? setInterval(() => isStale() && stop(), STALE_CHECK_MS) : undefined;
     child.stdout.setEncoding('utf8');
-    child.stdout.on('data', (c: string) => chunks.push(c));
+    child.stdout.on('data', (c: string) => {
+      if (!done) parser.push(c);
+    });
     child.on('error', (e) => {
       if (done) return;
       done = true;
@@ -273,7 +314,8 @@ function runRgRaw(rgPath: string, args: string[], isStale?: () => boolean, cwd?:
       if (done) return;
       done = true;
       if (timer) clearInterval(timer);
-      resolve(chunks.join('')); // 0=찾음, 1=없음, 2=일부 파일 읽기 실패 → 모두 받은 만큼 쓴다
+      parser.endRun();
+      resolve(true); // 0=찾음, 1=없음, 2=일부 파일 읽기 실패 → 모두 받은 만큼 쓴다
     });
   });
 }
@@ -319,6 +361,9 @@ export class ClassIndex {
   lastMembersMs = 0;
   /** 기록용 (출력 패널) */
   onLog: ((msg: string) => void) | undefined;
+  /** 무엇이 바뀌었는지 모를 때(감시 이벤트가 넘침) 잠잠해진 뒤 전체를 다시 만든다 */
+  private rebuildWanted = false;
+  private disposed = false;
 
   static BATCH_MS = 300;
   /** 모인 경로가 이보다 많으면 몰려드는 변경(git pull · checkout)으로 보고, 잠잠해질 때까지 기다린다 */
@@ -351,9 +396,11 @@ export class ClassIndex {
       const id = ++this.buildId;
       const started = Date.now();
       // 1단계: 클래스 선언만 (빠름) → 클래스 검색은 이것으로 바로 시작
-      const p: Promise<void> = runRg(this.rgPath, buildClassArgs(roots, excludeGlobs, undefined, 'classes'), undefined, rgCwd(roots)).then((out) => {
-        if (this.buildId !== id) return; // 그사이 설정이 또 바뀜
-        this.byFile = parseClassOutput(out ?? '');
+      // 그사이 설정이 또 바뀌거나 기능이 꺼지면 돌던 rg 를 끊는다 (끝까지 돌며 CPU 를 쓰지 않게)
+      const parser = new ClassOutputParser();
+      const p: Promise<void> = runRg(this.rgPath, buildClassArgs(roots, excludeGlobs, undefined, 'classes'), parser, () => this.isStale(id), rgCwd(roots)).then((ok) => {
+        if (!ok || this.buildId !== id) return;
+        this.byFile = parser.byFile;
         for (const f of [...this.byFile.keys()]) if (this.deletedSince(f, started)) this.byFile.delete(f);
         this.all = undefined;
         this.ready = true;
@@ -361,7 +408,7 @@ export class ClassIndex {
         diag.time('클래스 색인 전체 만들기', this.lastBuildMs);
         diag.note(`클래스 색인 전체 만들기 끝 — 파일 ${this.byFile.size}개 ${this.lastBuildMs}ms (메서드·필드는 이어서)`);
         this.onLog?.(`[색인] 클래스 ${this.byFile.size}개 파일 ${this.lastBuildMs}ms → 메서드·필드 이어서`);
-        if (this.pending.size) this.schedule(); // 만드는 동안 바뀐 파일
+        if (this.pending.size || this.rebuildWanted) this.schedule(); // 만드는 동안 바뀐 파일
         this.buildMembers(id);
       });
       this.building = p;
@@ -373,6 +420,11 @@ export class ClassIndex {
       });
     }
     return this.building!;
+  }
+
+  /** 이 번호의 전체 색인이 쓸모없어졌는가 (설정이 바뀌어 새로 시작됨 · 기능 꺼짐) */
+  private isStale(id: number): boolean {
+    return this.disposed || this.buildId !== id;
   }
 
   /** 메서드·필드 단계가 끝날 때 (이미 끝났으면 바로) */
@@ -396,10 +448,11 @@ export class ClassIndex {
   private buildMembers(id: number) {
     this.touchedDuringMembers.clear();
     const started = Date.now();
-    runRg(this.rgPath, buildClassArgs(this.roots, this.excludes, undefined, 'all'), undefined, rgCwd(this.roots))
-      .then((out) => {
-        if (this.buildId !== id) return;
-        for (const [f, list] of parseClassOutput(out ?? '')) {
+    const parser = new ClassOutputParser();
+    runRg(this.rgPath, buildClassArgs(this.roots, this.excludes, undefined, 'all'), parser, () => this.isStale(id), rgCwd(this.roots))
+      .then((ok) => {
+        if (!ok || this.buildId !== id) return;
+        for (const [f, list] of parser.byFile) {
           if (!this.touchedDuringMembers.has(f) && !this.deletedSince(f, started)) this.byFile.set(f, list);
         }
         this.all = undefined;
@@ -427,7 +480,8 @@ export class ClassIndex {
    * 많이 몰려들면(git pull · checkout 은 파일을 여러 번에 나눠 쓴다) 잠잠해질 때까지 미뤄, 전체 다시 만들기가 한 번만 일어나게 한다
    */
   private schedule() {
-    const burst = this.pending.size > ClassIndex.BURST;
+    if (this.disposed) return;
+    const burst = this.pending.size > ClassIndex.BURST || this.rebuildWanted;
     if (this.timer) {
       if (!burst) return;
       clearTimeout(this.timer);
@@ -445,7 +499,7 @@ export class ClassIndex {
   /** 예약된 갱신을 처리한다 (테스트에서 직접 부를 수 있음). 처리가 겹치지 않게 차례로 */
   async flush(): Promise<void> {
     while (this.flushing) await this.flushing.catch(() => undefined);
-    if (!this.ready || !this.pending.size) return; // 전체 색인이 끝나면 다시 예약된다
+    if (this.disposed || !this.ready || (!this.pending.size && !this.rebuildWanted)) return; // 전체 색인이 끝나면 다시 예약된다
     const p = this.flushPending();
     this.flushing = p;
     try {
@@ -456,6 +510,15 @@ export class ClassIndex {
   }
 
   private async flushPending(): Promise<void> {
+    if (this.rebuildWanted) {
+      this.rebuildWanted = false;
+      this.pending.clear();
+      diag.note('파일 변경을 다 따라가지 못함 → 클래스 색인 전체 다시 만듦');
+      this.onLog?.('[색인] 파일 변경이 너무 많아 → 전체 다시 만듦');
+      this.key = '';
+      await this.ensure(this.roots, this.excludes).catch(() => undefined);
+      return;
+    }
     const paths = [...this.pending];
     this.pending.clear();
     const started = Date.now();
@@ -512,18 +575,19 @@ export class ClassIndex {
     }
     if (!globsByRoot.size && !known.length) return;
     const id = this.buildId;
-    let out = '';
+    // 여러 번 돌려도 한 파서로 받는다 (실행마다 endRun)
+    const parser = new ClassOutputParser();
+    const stale = () => this.isStale(id);
     if (known.length) {
       // 경로를 직접 넘기면 glob 필터가 적용되지 않으므로 onlyGlobs 없이 (확장자는 이미 맞는 파일들)
       const args = buildClassArgs(known, [], ['*'], 'all');
-      out += ((await runRg(this.rgPath, args)) ?? '') + '\n';
+      if (!(await runRg(this.rgPath, args, parser, stale))) return;
     }
     for (const [root, globs] of globsByRoot) {
-      out += (await runRg(this.rgPath, buildClassArgs([root], this.excludes, globs, 'all'), undefined, root)) ?? '';
-      out += '\n';
+      if (!(await runRg(this.rgPath, buildClassArgs([root], this.excludes, globs, 'all'), parser, stale, root))) return;
     }
     if (this.buildId !== id || !this.ready) return; // 그사이 전체 색인이 다시 시작됨
-    const found = parseClassOutput(out);
+    const found = parser.byFile;
     for (const f of [...files, ...known]) {
       this.byFile.delete(f);
       this.touchedDuringMembers.add(f);
@@ -566,6 +630,25 @@ export class ClassIndex {
   reset() {
     this.key = '';
     this.ready = false;
+  }
+
+  /**
+   * 무엇이 바뀌었는지 모를 때 (파일 감시 이벤트가 넘쳐 버려짐) — 잠잠해진 뒤 전체를 다시 만든다.
+   * 아직 한 번도 만들지 않았으면 할 일 없음 (처음 쓸 때 새로 만든다)
+   */
+  requestRebuild() {
+    if (!this.key || this.disposed) return;
+    this.rebuildWanted = true;
+    this.schedule();
+  }
+
+  /** 기능을 끌 때: 예약을 지우고 돌던 rg 를 끊는다 */
+  dispose() {
+    this.disposed = true;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = undefined;
+    this.pending.clear();
+    this.resolveMembers?.();
   }
 
   /** 이 파일의 이 이름 클래스가 색인에 있는가 */

@@ -12,38 +12,66 @@ interface Entry {
   doc?: MapperDoc;
 }
 
+/** 파일 앞부분만 읽어 namespace 를 찾는다 */
+const HEAD_BYTES = 4096;
+/** 한 번에 여는 파일 수 (동시에 너무 많이 열지 않게) */
+const READ_BATCH = 32;
+/** 감시 이벤트를 모으는 시간 */
+const WATCH_BATCH_MS = 300;
+
+const NS_RE = /<(?:mapper|sqlMap)\b[^>]*\bnamespace\s*=\s*["']([^"']+)["']/;
+
+/** 파일 앞 4KB 에서 namespace (없거나 못 읽으면 undefined) */
+async function readNamespace(file: string): Promise<string | undefined> {
+  let fh: fs.promises.FileHandle | undefined;
+  try {
+    fh = await fs.promises.open(file, 'r');
+    const buf = Buffer.alloc(HEAD_BYTES);
+    const { bytesRead } = await fh.read(buf, 0, HEAD_BYTES, 0);
+    return NS_RE.exec(buf.toString('utf8', 0, bytesRead))?.[1];
+  } catch {
+    return undefined; // 읽을 수 없는 파일은 무시
+  } finally {
+    await fh?.close().catch(() => undefined);
+  }
+}
+
 /**
  * 워크스페이스의 mapper XML 색인: namespace → 파일.
  * 다른 mapper 의 <sql> 조각(<include refid="ns.id">)을 찾을 때 쓴다.
  * 처음 필요할 때 한 번 훑고, 이후에는 XML 이 바뀐 것만 다시 읽는다.
+ * 파일은 비동기로 묶어서 읽고(확장 호스트를 붙잡지 않게), 감시 이벤트는 모아서 한 번에 처리한다 (git pull 로 XML 수백 개가 바뀌어도 알림 한 번)
  */
 export class MapperIndex implements vscode.Disposable {
   private byNs = new Map<string, Entry>();
   private byFile = new Map<string, string>();
   private building: Promise<void> | undefined;
   private built = false;
+  private disposed = false;
   private readonly watcher: vscode.FileSystemWatcher;
   private readonly changed = new vscode.EventEmitter<void>();
+  /** 다시 읽을 XML (모아서 처리) */
+  private readonly pending = new Set<string>();
+  private timer: ReturnType<typeof setTimeout> | undefined;
+  private flushing = false;
   /** 색인이 처음 만들어졌거나 mapper 가 바뀌었을 때 */
   readonly onDidChange = this.changed.event;
 
   constructor() {
     this.watcher = vscode.workspace.createFileSystemWatcher('**/*.xml');
-    const refresh = (uri: vscode.Uri) => {
-      if (!this.built) return;
-      const end = diag.start('mapper XML 감시 처리');
-      this.indexFile(uri.fsPath);
-      this.changed.fire();
-      end();
+    const queue = (uri: vscode.Uri) => {
+      if (!this.built || this.disposed) return;
+      this.pending.add(uri.fsPath);
+      this.timer ??= setTimeout(() => {
+        this.timer = undefined;
+        void this.flush();
+      }, WATCH_BATCH_MS);
     };
-    this.watcher.onDidChange(refresh);
-    this.watcher.onDidCreate(refresh);
+    this.watcher.onDidChange(queue);
+    this.watcher.onDidCreate(queue);
     this.watcher.onDidDelete((uri) => {
-      const ns = this.byFile.get(uri.fsPath);
-      if (ns) {
-        this.byNs.delete(ns);
-        this.byFile.delete(uri.fsPath);
-      }
+      this.pending.delete(uri.fsPath);
+      this.forget(uri.fsPath);
     });
   }
 
@@ -53,34 +81,66 @@ export class MapperIndex implements vscode.Disposable {
 
   ensureBuilt(): Promise<void> {
     if (!this.building) {
-      this.building = (async () => {
+      const p = (async () => {
         const files = await vscode.workspace.findFiles('**/*.xml', EXCLUDE, 20000);
-        for (const f of files) this.indexFile(f.fsPath);
+        await this.readAll(files.map((f) => f.fsPath));
         this.built = true;
         this.changed.fire();
       })();
+      this.building = p;
+      p.catch(() => {
+        if (this.building === p) this.building = undefined; // 실패하면 다음에 다시
+      });
     }
     return this.building;
   }
 
-  private indexFile(file: string) {
+  /** 모인 감시 이벤트 처리 (한 번에 하나씩) */
+  private async flush() {
+    if (this.flushing || this.disposed) return;
+    this.flushing = true;
+    const end = diag.start('mapper XML 감시 처리');
     try {
-      const fd = fs.openSync(file, 'r');
-      const buf = Buffer.alloc(4096);
-      const n = fs.readSync(fd, buf, 0, buf.length, 0);
-      fs.closeSync(fd);
-      const head = buf.toString('utf8', 0, n);
-      const m = /<(?:mapper|sqlMap)\b[^>]*\bnamespace\s*=\s*["']([^"']+)["']/.exec(head);
-      const old = this.byFile.get(file);
-      if (old && old !== m?.[1]) this.byNs.delete(old);
-      if (!m) {
-        this.byFile.delete(file);
-        return;
+      while (this.pending.size && !this.disposed) {
+        const files = [...this.pending];
+        this.pending.clear();
+        diag.count('mapper XML 감시 파일', files.length);
+        await this.readAll(files);
       }
-      this.byNs.set(m[1], { file, mtime: -1 });
-      this.byFile.set(file, m[1]);
-    } catch {
-      /* 읽을 수 없는 파일은 무시 */
+      if (!this.disposed) this.changed.fire();
+    } finally {
+      end();
+      this.flushing = false;
+    }
+  }
+
+  /** READ_BATCH 개씩 비동기로 읽는다 */
+  private async readAll(files: string[]) {
+    for (let i = 0; i < files.length && !this.disposed; i += READ_BATCH) {
+      const part = files.slice(i, i + READ_BATCH);
+      const got = await Promise.all(part.map(readNamespace));
+      part.forEach((f, k) => this.set(f, got[k]));
+    }
+  }
+
+  private set(file: string, ns: string | undefined) {
+    const old = this.byFile.get(file);
+    if (old && old !== ns) this.byNs.delete(old);
+    if (!ns) {
+      this.byFile.delete(file);
+      return;
+    }
+    const prev = this.byNs.get(ns);
+    // 같은 파일이 다시 읽혔으면 파싱해 둔 문서는 mtime 으로 다시 확인되므로 그대로 둔다
+    this.byNs.set(ns, prev?.file === file ? prev : { file, mtime: -1 });
+    this.byFile.set(file, ns);
+  }
+
+  private forget(file: string) {
+    const ns = this.byFile.get(file);
+    if (ns) {
+      this.byNs.delete(ns);
+      this.byFile.delete(file);
     }
   }
 
@@ -118,6 +178,9 @@ export class MapperIndex implements vscode.Disposable {
   }
 
   dispose() {
+    this.disposed = true;
+    if (this.timer) clearTimeout(this.timer);
+    this.pending.clear();
     this.watcher.dispose();
     this.changed.dispose();
   }

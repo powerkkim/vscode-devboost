@@ -101,11 +101,24 @@ class MapperCodeLens implements vscode.CodeLensProvider, vscode.Disposable {
     this.changed.fire();
   }
 
+  /** 문서별 마지막 파싱 결과 (버전이 같으면 다시 쓰기) */
+  private readonly parsed = new Map<string, { version: number; doc: ReturnType<typeof parseMapper> }>();
+
   provideCodeLenses(document: vscode.TextDocument): vscode.CodeLens[] {
     if (!vscode.workspace.getConfiguration('devBoost.dbConsole.mybatis').get<boolean>('codeLens', true)) return [];
-    const text = document.getText();
-    if (!looksLikeMapper(text)) return [];
-    const doc = parseMapper(text, document.uri.fsPath);
+    // 같은 버전이면 다시 파싱하지 않는다 (VS Code 는 입력할 때마다 CodeLens 를 다시 묻는다 — 큰 mapper 에서 타자가 밀리지 않게)
+    const key = document.uri.toString();
+    const hit = this.parsed.get(key);
+    let doc: ReturnType<typeof parseMapper> | undefined;
+    if (hit && hit.version === document.version) {
+      doc = hit.doc;
+    } else {
+      const text = document.getText();
+      doc = looksLikeMapper(text) ? parseMapper(text, document.uri.fsPath) : null;
+      this.parsed.delete(key);
+      this.parsed.set(key, { version: document.version, doc });
+      if (this.parsed.size > 20) this.parsed.delete(this.parsed.keys().next().value as string);
+    }
     if (!doc) return [];
     const out: vscode.CodeLens[] = [];
     for (const st of doc.statements) {
