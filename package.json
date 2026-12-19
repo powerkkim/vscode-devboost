@@ -1811,26 +1811,29 @@
         "title": "로컬 LLM",
         "properties": {
           "devBoost.llm.enabled": {
+            "scope": "application",
             "type": "boolean",
             "default": false,
-            "markdownDescription": "로컬 LLM(Ollama · LM Studio)을 쓰는 기능을 켬. 꺼 두면 아무 요청도 하지 않음. 모델은 플러그인에 들어 있지 않으므로 Ollama 또는 LM Studio 를 설치하고 모델을 받아야 함. 명령 `DevBoost: 로컬 LLM 연결 확인 · 모델 고르기` 로 확인 후 켜짐"
+            "markdownDescription": "로컬 LLM(Ollama · LM Studio)을 쓰는 기능을 켬. 꺼 두면 아무 요청도 하지 않음. 켜기 · 서버 · 주소는 사용자 설정에서만 바꿀 수 있음(저장소 설정이 코드를 다른 곳으로 보내지 못하게). 모델은 플러그인에 들어 있지 않으므로 Ollama 또는 LM Studio 를 설치하고 모델을 받아야 함. 명령 `DevBoost: 로컬 LLM 연결 확인 · 모델 고르기` 로 확인 후 켜짐"
           },
           "devBoost.llm.server": {
+            "scope": "application",
             "type": "string",
             "enum": ["auto", "ollama", "lmstudio", "custom"],
             "enumDescriptions": [
               "자동 — Ollama(11434) → LM Studio(1234) 순서로 응답하는 쪽",
-              "Ollama (기본 http://localhost:11434/v1)",
-              "LM Studio (기본 http://localhost:1234/v1, 개발자 탭에서 로컬 서버를 켜야 함)",
+              "Ollama (기본 http://127.0.0.1:11434/v1)",
+              "LM Studio (기본 http://127.0.0.1:1234/v1, 개발자 탭에서 로컬 서버를 켜야 함)",
               "직접 지정 — `devBoost.llm.url` 의 OpenAI 호환 서버 (회사 서버 등)"
             ],
             "default": "auto",
             "markdownDescription": "로컬 LLM 서버. 둘 다 OpenAI 호환 API(`/v1/chat/completions`)로 연결함"
           },
           "devBoost.llm.url": {
+            "scope": "application",
             "type": "string",
             "default": "",
-            "markdownDescription": "서버 주소. `custom` 이면 필수, Ollama · LM Studio 에서 포트를 바꿨을 때도 적음 (예: `http://localhost:11434` — `/v1` 은 자동으로 붙음)"
+            "markdownDescription": "서버 주소. `custom` 이면 필수, Ollama · LM Studio 에서 포트를 바꿨을 때도 적음 (예: `http://127.0.0.1:11434` — `/v1` 은 자동으로 붙음, localhost 는 127.0.0.1 로 바꿔 씀). 이 PC 밖의 주소는 처음 쓸 때 코드 전송 허락을 받음"
           },
           "devBoost.llm.model": {
             "type": "string",

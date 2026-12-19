@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import { LlmClient, LlmError, LlmServer, KNOWN_SERVERS, SERVER_LABEL, normalizeBase } from './llm';
+import { LlmClient, LlmError, LlmServer, KNOWN_SERVERS, SERVER_LABEL, normalizeBase, isLocalBase } from './llm';
 import { devBoostLog } from './log';
 
 /**
@@ -10,19 +10,40 @@ import { devBoostLog } from './log';
 
 const conf = () => vscode.workspace.getConfiguration('devBoost.llm');
 
+/**
+ * 코드가 어디로 나갈지 정하는 설정(켜기 · 서버 · 주소)은 사용자 설정에서만 읽는다.
+ * 저장소의 .vscode/settings.json 이 몰래 켜거나 바깥 주소를 넣어 코드를 보내게 하지 못하게 (package.json 에서도 scope: application)
+ */
+function userSetting<T>(key: 'enabled' | 'server' | 'url', fallback: T): T {
+  const v = conf().inspect<T>(key)?.globalValue;
+  return v === undefined ? fallback : v;
+}
+
+let context: vscode.ExtensionContext | undefined;
 let client: LlmClient | undefined;
-/** 찾아 둔 서버 (설정이 바뀌면 버림) */
+/** 찾아 둔 서버 (설정이 바뀌거나 연결이 끊기면 버림) */
 let found: LlmServer | undefined;
+/** 서버를 못 찾은 때 — 잠시 다시 찾지 않는다 (부를 때마다 몇 초씩 기다리지 않게) */
+let missAt = 0;
+const MISS_MEMO_MS = 30_000;
+/** 동시에 여러 기능이 부르면 찾기를 한 번만 */
+let finding: Promise<LlmServer | undefined> | undefined;
+/** 바깥 주소를 쓰도록 사용자가 허락한 호스트 */
+const APPROVED_KEY = 'devBoost.llm.approvedHosts';
 
 function getClient(): LlmClient {
-  client ??= new LlmClient();
+  client ??= new LlmClient({
+    onUnreachable: (server) => {
+      if (found && found.base === server.base) found = undefined; // 꺼진 서버를 계속 쓰지 않게 → 다음에 다시 찾음
+    },
+  });
   return client;
 }
 
 /** 설정이 가리키는 서버 후보 */
 function candidates(): LlmServer[] {
-  const kind = conf().get<string>('server', 'auto');
-  const url = conf().get<string>('url', '').trim();
+  const kind = userSetting<string>('server', 'auto');
+  const url = userSetting<string>('url', '').trim();
   if (kind === 'custom') return url ? [{ kind: 'custom', base: normalizeBase(url) }] : [];
   const known = KNOWN_SERVERS.filter((s) => kind === 'auto' || s.kind === kind);
   // 주소를 적었으면 그 주소로 (포트를 바꾼 Ollama · LM Studio)
@@ -40,14 +61,41 @@ export interface LlmConnection {
  * 서버는 처음 한 번만 찾는다
  */
 export async function getLlm(): Promise<LlmConnection | undefined> {
-  if (!conf().get<boolean>('enabled', false)) return undefined;
+  if (!userSetting<boolean>('enabled', false)) return undefined;
   const model = conf().get<string>('model', '').trim();
+  if (!model) return undefined; // 모델이 없으면 서버를 찾지도 않는다
   if (!found) {
-    const hit = await getClient().detect(candidates()).catch(() => undefined);
-    if (!hit) return undefined;
-    found = hit.server;
+    if (Date.now() - missAt < MISS_MEMO_MS) return undefined;
+    finding ??= getClient()
+      .detect(candidates(), undefined, model)
+      .then((hit) => hit?.server)
+      .catch(() => undefined)
+      .finally(() => (finding = undefined));
+    const server = await finding;
+    if (!server) {
+      missAt = Date.now();
+      return undefined;
+    }
+    found = server;
   }
-  return model ? { client: getClient(), server: found, model } : undefined;
+  if (!(await approveHost(found))) return undefined;
+  return { client: getClient(), server: found, model };
+}
+
+/** 이 PC 밖의 주소면 처음 한 번 허락을 받는다 (코드가 그 주소로 나가므로). 허락한 호스트는 기억 */
+async function approveHost(server: LlmServer): Promise<boolean> {
+  if (isLocalBase(server.base)) return true;
+  const host = new URL(server.base).host;
+  const approved = context?.globalState.get<string[]>(APPROVED_KEY, []) ?? [];
+  if (approved.includes(host)) return true;
+  const a = await vscode.window.showWarningMessage(
+    `DevBoost: 로컬 LLM 주소가 이 PC 밖(${host})입니다. 이 기능을 쓰면 코드 · 질문이 그 서버로 전송됩니다. 허락할까요?`,
+    { modal: true },
+    '허락'
+  );
+  if (a !== '허락') return false;
+  await context?.globalState.update(APPROVED_KEY, [...approved, host]);
+  return true;
 }
 
 function explain(e: unknown): string {
@@ -62,8 +110,17 @@ async function checkAndPick() {
     void vscode.window.showWarningMessage('DevBoost: 서버 주소가 비어 있습니다. 설정 `devBoost.llm.url` 을 적어 주세요.', '설정 열기').then((a) => a && vscode.commands.executeCommand('workbench.action.openSettings', 'devBoost.llm'));
     return;
   }
-  const hit = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'DevBoost: 로컬 LLM 서버 찾는 중…' }, () =>
-    getClient().detect(list).catch(() => undefined)
+  const wanted = conf().get<string>('model', '').trim() || undefined;
+  const hit = await vscode.window.withProgress(
+    { location: vscode.ProgressLocation.Notification, title: 'DevBoost: 로컬 LLM 서버 찾는 중…', cancellable: true },
+    (_p, token) => {
+      const ac = new AbortController();
+      const sub = token.onCancellationRequested(() => ac.abort());
+      return getClient()
+        .detect(list, ac.signal, wanted)
+        .catch(() => undefined)
+        .finally(() => sub.dispose());
+    }
   );
   if (!hit) {
     const where = list.map((s) => `${SERVER_LABEL[s.kind]} (${s.base})`).join(', ');
@@ -73,7 +130,9 @@ async function checkAndPick() {
     ).then((a) => a && vscode.commands.executeCommand('workbench.action.openSettings', 'devBoost.llm'));
     return;
   }
+  if (!(await approveHost(hit.server))) return;
   found = hit.server;
+  missAt = 0;
   if (!hit.models.length) {
     const how = hit.server.kind === 'ollama' ? '`ollama pull <모델>` 로 모델을 받으세요' : 'LM Studio 에서 모델을 받으세요';
     void vscode.window.showWarningMessage(`DevBoost: ${SERVER_LABEL[hit.server.kind]} 에 모델이 없습니다. ${how}.`);
@@ -89,7 +148,7 @@ async function checkAndPick() {
     { location: vscode.ProgressLocation.Notification, title: `DevBoost: ${pick.label} 확인 중… (처음에는 모델을 올리느라 오래 걸릴 수 있음)`, cancellable: true },
     async (_p, token) => {
       const ac = new AbortController();
-      token.onCancellationRequested(() => ac.abort());
+      const sub = token.onCancellationRequested(() => ac.abort());
       return getClient()
         .chat<{ ok: boolean; reply: string }>(hit.server, pick.label, {
           messages: [
@@ -100,10 +159,11 @@ async function checkAndPick() {
             name: 'check',
             schema: { type: 'object', properties: { ok: { type: 'boolean' }, reply: { type: 'string' } }, required: ['ok', 'reply'], additionalProperties: false },
           },
-          maxTokens: 64,
+          maxTokens: 512, // 추론형 모델은 생각하는 데 토큰을 먼저 쓴다
           signal: ac.signal,
         })
-        .then((r) => ({ r }), (e: unknown) => ({ e }));
+        .then((r) => ({ r }), (e: unknown) => ({ e }))
+        .finally(() => sub.dispose());
     }
   );
   if ('e' in result) {
@@ -115,7 +175,7 @@ async function checkAndPick() {
   await conf().update('model', pick.label, vscode.ConfigurationTarget.Global);
   // 찾은 서버는 기억하지 않는다 (auto 는 처음 쓸 때 다시 찾음) — Ollama ↔ LM Studio 를 바꿔도 그대로 쓰게
   devBoostLog().appendLine(`[LLM] ${SERVER_LABEL[hit.server.kind]} ${hit.server.base} · ${r.model} · ${r.ms}ms · ${r.text.slice(0, 200)}`);
-  const enabled = conf().get<boolean>('enabled', false);
+  const enabled = userSetting<boolean>('enabled', false);
   const msg = `DevBoost: ${SERVER_LABEL[hit.server.kind]} · ${pick.label} 연결됨 (${(r.ms / 1000).toFixed(1)}초, JSON 형식 ${r.json && typeof r.json === 'object' ? '지킴' : '확인 필요'}).`;
   if (enabled) void vscode.window.showInformationMessage(msg);
   else {
@@ -124,13 +184,15 @@ async function checkAndPick() {
   }
 }
 
-export function startLlm(): vscode.Disposable[] {
+export function startLlm(ctx: vscode.ExtensionContext): vscode.Disposable[] {
+  context = ctx;
   return [
     vscode.commands.registerCommand('devBoost.llm.check', checkAndPick),
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration('devBoost.llm')) {
         found = undefined;
-        if (!conf().get<boolean>('enabled', false)) client?.cancelAll();
+        missAt = 0;
+        if (!userSetting<boolean>('enabled', false)) client?.cancelAll();
       }
     }),
     {
@@ -138,6 +200,7 @@ export function startLlm(): vscode.Disposable[] {
         client?.dispose();
         client = undefined;
         found = undefined;
+        context = undefined;
       },
     },
   ];

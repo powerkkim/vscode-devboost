@@ -3,7 +3,8 @@ const test = require('node:test');
 const assert = require('node:assert');
 const http = require('http');
 const path = require('path');
-const { LlmClient, LlmError, normalizeBase, extractJson } = require(path.join(__dirname, '..', '..', 'out', 'core', 'llm.js'));
+const { getEventListeners } = require('events');
+const { LlmClient, LlmError, normalizeBase, extractJson, isLocalBase } = require(path.join(__dirname, '..', '..', 'out', 'core', 'llm.js'));
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -64,10 +65,17 @@ async function deadBase() {
 
 const schema = { name: 'check', schema: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'] } };
 
-test('주소 정리: 끝의 / 를 떼고 /v1 이 없으면 붙인다', () => {
-  assert.strictEqual(normalizeBase('http://localhost:11434'), 'http://localhost:11434/v1');
-  assert.strictEqual(normalizeBase(' http://localhost:1234/v1/ '), 'http://localhost:1234/v1');
+test('주소 정리: 끝의 / 를 떼고 /v1 이 없으면 붙이고, localhost 는 127.0.0.1 로 (Node 18 의 ::1 문제)', () => {
+  assert.strictEqual(normalizeBase('http://localhost:11434'), 'http://127.0.0.1:11434/v1');
+  assert.strictEqual(normalizeBase(' http://localhost:1234/v1/ '), 'http://127.0.0.1:1234/v1');
   assert.strictEqual(normalizeBase('http://gpu-server:8000/v1'), 'http://gpu-server:8000/v1');
+  assert.strictEqual(normalizeBase('127.0.0.1:1234'), 'http://127.0.0.1:1234/v1');
+  assert.strictEqual(normalizeBase('http://localhostx:1/v1'), 'http://localhostx:1/v1', '이름의 일부는 그대로');
+});
+
+test('이 PC 안의 주소 판정 (밖이면 코드 전송 허락을 받는다)', () => {
+  for (const u of ['http://127.0.0.1:11434/v1', 'http://localhost:1/v1', 'http://[::1]:1234/v1', 'http://127.1.2.3:8/v1']) assert.ok(isLocalBase(u), u);
+  for (const u of ['http://gpu-server:8000/v1', 'http://192.168.0.5:11434/v1', 'https://api.example.com/v1', 'http://127.0.0.1.evil.com/v1', '잘못된']) assert.ok(!isLocalBase(u), u);
 });
 
 test('JSON 꺼내기: 그대로 · ```json 으로 감쌈 · 앞뒤에 말이 붙음, 아니면 bad-json', () => {
@@ -198,4 +206,151 @@ test('부르는 쪽 취소 · dispose: 돌고 있는 요청도 끊고, 뒤의 �
   client.dispose();
   await assert.rejects(q, (e) => e.reason === 'cancelled');
   await assert.rejects(client.chat(server, 'm', { messages: [{ role: 'user', content: 'w' }] }), (e) => e.reason === 'cancelled');
+});
+
+// ───────────── 리뷰 지적 수정 확인 ─────────────
+
+/** 헤더는 바로 보내고 본문은 아주 천천히 (또는 멈춤) */
+async function slowBodyServer(t, { stall = false } = {}) {
+  let hits = 0;
+  const server = http.createServer((req, res) => {
+    hits++;
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    if (stall) {
+      res.write('{"choices":[');
+      return; // 끝내지 않음
+    }
+    const body = JSON.stringify({ choices: [{ message: { content: 'x'.repeat(50) } }] });
+    let i = 0;
+    const tick = setInterval(() => {
+      if (i >= body.length) {
+        clearInterval(tick);
+        res.end();
+        return;
+      }
+      res.write(body[i++]);
+    }, 50);
+    res.on('close', () => clearInterval(tick));
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  t.after(() => {
+    server.closeAllConnections?.();
+    return new Promise((r) => server.close(r));
+  });
+  return { base: `http://127.0.0.1:${server.address().port}/v1`, hits: () => hits };
+}
+
+test('본문이 천천히 오거나 멈춰도 시간 제한이 걸리고, 뒤의 요청이 막히지 않는다', async (t) => {
+  const slow = await slowBodyServer(t);
+  const stall = await slowBodyServer(t, { stall: true });
+  const ok = await fakeServer(t);
+  const client = new LlmClient({ timeoutMs: 300, firstTimeoutMs: 300 });
+  const m = { messages: [{ role: 'user', content: 'x' }] };
+  let started = Date.now();
+  await assert.rejects(client.chat({ kind: 'ollama', base: slow.base }, 'm', m), (e) => e.reason === 'timeout');
+  assert.ok(Date.now() - started < 1500, `${Date.now() - started}ms`);
+  started = Date.now();
+  const a = client.chat({ kind: 'ollama', base: stall.base }, 'm', m);
+  const b = client.chat({ kind: 'ollama', base: ok.base }, 'm', m); // 뒤에 줄 선 요청
+  await assert.rejects(a, (e) => e.reason === 'timeout');
+  assert.ok((await b).text, '뒤의 요청도 끝남');
+  // 모델 목록도
+  await assert.rejects(new LlmClient({ probeTimeoutMs: 200 }).listModels({ kind: 'ollama', base: stall.base }), (e) => e.reason === 'timeout');
+});
+
+test('본문이 멈춘 요청도 cancelAll · dispose 로 끊긴다', async (t) => {
+  const stall = await slowBodyServer(t, { stall: true });
+  const client = new LlmClient({ timeoutMs: 60_000, firstTimeoutMs: 60_000 });
+  const p = client.chat({ kind: 'ollama', base: stall.base }, 'm', { messages: [{ role: 'user', content: 'x' }] });
+  await wait(100);
+  const started = Date.now();
+  client.cancelAll();
+  await assert.rejects(p, (e) => e.reason === 'cancelled');
+  assert.ok(Date.now() - started < 200);
+});
+
+test('응답이 상한보다 크면 끊는다', async (t) => {
+  const big = await fakeServer(t, { reply: () => 'x'.repeat(200_000) });
+  const client = new LlmClient({ maxResponseBytes: 50_000 });
+  await assert.rejects(client.chat({ kind: 'ollama', base: big.base }, 'm', { messages: [{ role: 'user', content: 'x' }] }), (e) => e.reason === 'too-large');
+});
+
+test('cancelAll 은 key 없이 기다리던 요청도 취소한다 (서버로 가지 않음)', async (t) => {
+  const s = await fakeServer(t, { delayMs: 150 });
+  const client = new LlmClient();
+  const server = { kind: 'ollama', base: s.base };
+  const all = [1, 2, 3].map((i) => client.chat(server, 'm', { messages: [{ role: 'user', content: String(i) }] }).then(() => 'ok', (e) => e.reason));
+  await wait(30);
+  client.cancelAll();
+  assert.deepStrictEqual(await Promise.all(all), ['cancelled', 'cancelled', 'cancelled']);
+  await wait(200);
+  assert.strictEqual(s.seen.filter((x) => x.url === '/v1/chat/completions').length, 1, '이미 보낸 첫 요청만');
+});
+
+test('오래 사는 취소 신호로 여러 번 불러도 리스너가 쌓이지 않는다', async (t) => {
+  const s = await fakeServer(t);
+  const client = new LlmClient();
+  const outer = new AbortController();
+  for (let i = 0; i < 30; i++) await client.chat({ kind: 'ollama', base: s.base }, 'm', { messages: [{ role: 'user', content: 'x' }], signal: outer.signal });
+  assert.strictEqual(getEventListeners(outer.signal, 'abort').length, 0);
+});
+
+test('이미 취소된 신호로 부르면 앞 요청을 기다리지 않고 바로 끝난다', async (t) => {
+  const s = await fakeServer(t, { delayMs: 300 });
+  const client = new LlmClient();
+  const server = { kind: 'ollama', base: s.base };
+  const first = client.chat(server, 'm', { messages: [{ role: 'user', content: 'x' }] });
+  const ac = new AbortController();
+  ac.abort();
+  const started = Date.now();
+  await assert.rejects(client.chat(server, 'm', { messages: [{ role: 'user', content: 'y' }], signal: ac.signal }), (e) => e.reason === 'cancelled');
+  assert.ok(Date.now() - started < 50);
+  await first;
+});
+
+test('서버 찾기: OpenAI 형식이 아닌 응답(다른 프로그램)은 건너뛰고, 모델이 있는 서버를 먼저 고른다', async (t) => {
+  const other = http.createServer((req, res) => res.end('<html>다른 프로그램</html>'));
+  await new Promise((r) => other.listen(0, '127.0.0.1', r));
+  t.after(() => new Promise((r) => other.close(r)));
+  const lm = await fakeServer(t, { models: ['qwen/qwen3.5-9b'] });
+  const ol = await fakeServer(t, { models: ['gemma4:e4b'] });
+  const client = new LlmClient({ probeTimeoutMs: 500 });
+  const hit = await client.detect([
+    { kind: 'ollama', base: `http://127.0.0.1:${other.address().port}/v1` },
+    { kind: 'lmstudio', base: lm.base },
+  ]);
+  assert.strictEqual(hit.server.kind, 'lmstudio', '다른 프로그램을 Ollama 로 잡지 않음');
+  // 둘 다 켜져 있을 때 고른 모델이 있는 쪽
+  const both = [
+    { kind: 'ollama', base: ol.base },
+    { kind: 'lmstudio', base: lm.base },
+  ];
+  assert.strictEqual((await client.detect(both, undefined, 'qwen/qwen3.5-9b')).server.kind, 'lmstudio');
+  assert.strictEqual((await client.detect(both, undefined, 'gemma4:e4b')).server.kind, 'ollama');
+  assert.strictEqual((await client.detect(both, undefined, '없는모델')).server.kind, 'ollama', '없으면 첫 서버');
+});
+
+test('오류 구분: 형식이 깨진 응답 · 모델과 무관한 404 · 연결 끊김 알림', async (t) => {
+  const garbage = http.createServer((req, res) => res.end('not json'));
+  await new Promise((r) => garbage.listen(0, '127.0.0.1', r));
+  t.after(() => new Promise((r) => garbage.close(r)));
+  const gBase = `http://127.0.0.1:${garbage.address().port}/v1`;
+  const unreachable = [];
+  const client = new LlmClient({ onUnreachable: (s) => unreachable.push(s.kind) });
+  const m = { messages: [{ role: 'user', content: 'x' }] };
+  await assert.rejects(client.chat({ kind: 'ollama', base: gBase }, 'm', m), (e) => e.reason === 'bad-response');
+  const nf = http.createServer((req, res) => ((res.statusCode = 404), res.end('404 page not found')));
+  await new Promise((r) => nf.listen(0, '127.0.0.1', r));
+  t.after(() => new Promise((r) => nf.close(r)));
+  await assert.rejects(client.chat({ kind: 'custom', base: `http://127.0.0.1:${nf.address().port}/api` }, 'm', m), (e) => {
+    assert.strictEqual(e.reason, 'http');
+    assert.match(e.hint, /주소/);
+    return true;
+  });
+  await assert.rejects(client.chat({ kind: 'lmstudio', base: await deadBase() }, 'm', m), (e) => e.reason === 'unreachable');
+  assert.deepStrictEqual(unreachable, ['lmstudio']);
+  // 답 길이 기본 상한을 보낸다
+  const s = await fakeServer(t);
+  await client.chat({ kind: 'ollama', base: s.base }, 'm', m);
+  assert.strictEqual(s.seen.at(-1).body.max_tokens, 2048);
 });
