@@ -2,7 +2,9 @@ import { buildAtlasGraph } from './analyzer/graphBuilder';
 import { attachAncestors, clearReverseCache } from './analyzer/reverse';
 import { Resolver } from './analyzer/resolver';
 import { FlowEngine } from './analyzer/flow/engine';
-import { probeVite, probeViteAsync, clearViteProbeCache, ProbeOptions, ViteInfo } from './analyzer/viteProbe';
+import { probeVite, probeViteAsync, clearViteProbeCache, killViteProbes, ProbeOptions, ViteInfo } from './analyzer/viteProbe';
+
+export { killViteProbes };
 import * as fs from 'fs';
 import * as path from 'path';
 import { attachBackend } from './backend/attach';
