@@ -8,7 +8,7 @@ import { openQuickPick } from './ui/quickPick';
 /**
  * 시작 후 색인을 미리 만들기까지 기다리는 시간.
  * VS Code 를 켠 직후에는 Java 언어 서버 · Volar · Git 등이 한꺼번에 시작하므로 그 구간을 피한다 (2초 → 8초).
- * 그 전에 검색하면 그때 바로 만든다. 창이 포커스가 아니면 포커스가 올 때까지 미룬다 (rgRun 의 setBackgroundGate)
+ * 그 전에 검색하면 그때 바로 만든다. 창이 포커스가 아니면 포커스가 올 때까지(최대 2분) 미룬다 (rgRun 의 setBackgroundGate)
  */
 const WARM_UP_DELAY_MS = 8000;
 

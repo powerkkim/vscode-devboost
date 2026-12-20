@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
 import { Feature } from '../../core/feature';
-import { atlasOptions, loadPipeline } from './lazy';
+import { atlasOptions, loadPipeline, killAtlasProbes } from './lazy';
 import { AtlasPanel } from './ui/atlasPanel';
 
 /**
@@ -54,6 +54,7 @@ export const sourceAtlas: Feature = {
       }
       AtlasPanel.show(context, doc.fileName, folder.uri.fsPath);
     });
-    return [output, dump, open];
+    // 기능을 끄면 돌던 Vite 설정 읽기(자식 node)도 끝낸다
+    return [output, dump, open, { dispose: killAtlasProbes }];
   },
 };

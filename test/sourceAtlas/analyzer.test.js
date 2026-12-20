@@ -2,6 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const path = require('path');
+const fs = require('fs');
 
 const { buildAtlasGraph } = require('../../out/features/sourceAtlas/analyzer/graphBuilder.js');
 const { parseViteAliases } = require('../../out/features/sourceAtlas/analyzer/resolver.js');
@@ -540,6 +541,34 @@ test('V3. 비동기 프로브: 동기와 같은 결과, 기다리는 동안 이�
   assert.deepStrictEqual(b.notes, a.notes);
   assert.deepStrictEqual(b.graph.meta.vite, a.graph.meta.vite);
   assert.ok(b.notes.some((n) => n.includes('Vite 설정 읽음')));
+});
+
+test('V5. 프로브: vite 플러그인이 타이머를 열어 두어도 출력 뒤 바로 끝나고, killViteProbes 로 돌던 것을 끝낸다', async (t) => {
+  const os = require('os');
+  const { probeViteAsync, clearViteProbeCache, killViteProbes } = require('../../out/features/sourceAtlas/analyzer/viteProbe.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'devboost-vite-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(dir, 'package.json'), '{"name":"x"}');
+  fs.writeFileSync(path.join(dir, 'vite.config.mjs'), 'export default { base: "/app/" };\n');
+  // 타이머를 열어 두는 가짜 vite (플러그인이 감시자를 여는 경우)
+  const keepAlive = path.join(dir, 'vite-keepalive.mjs');
+  fs.writeFileSync(keepAlive, `setInterval(() => {}, 1000);\nexport async function loadConfigFromFile(_e, f) { const m = await import(new URL('file://' + f).href); return { config: m.default, path: f }; }\n`);
+  clearViteProbeCache();
+  const started = Date.now();
+  const info = await probeViteAsync(dir, { viteEntry: keepAlive, timeoutMs: 10000 });
+  assert.strictEqual(info && info.base, '/app/');
+  assert.ok(Date.now() - started < 5000, `${Date.now() - started}ms — 타이머 때문에 시간 제한까지 기다리지 않음`);
+  // 끝나지 않는 가짜 vite → killViteProbes 로 바로 끝남
+  const hang = path.join(dir, 'vite-hang.mjs');
+  fs.writeFileSync(hang, 'export function loadConfigFromFile() { return new Promise(() => { setInterval(() => {}, 1000); }); }\n');
+  clearViteProbeCache();
+  const p = probeViteAsync(dir, { viteEntry: hang, timeoutMs: 30000 });
+  await new Promise((r) => setTimeout(r, 500));
+  const killedAt = Date.now();
+  killViteProbes();
+  assert.strictEqual(await p, null);
+  assert.ok(Date.now() - killedAt < 2000);
+  clearViteProbeCache();
 });
 
 test('V4. 비동기 프로브: node 실행 자체가 예외를 던져도 분석이 실패하지 않고 정적 해석으로 (null)', async () => {

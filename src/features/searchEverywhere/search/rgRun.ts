@@ -10,8 +10,10 @@ import type { ChildProcess } from 'child_process';
  *    색인 자동값은 코어의 1/4, 1~4 (32코어 4), 사용자가 기다리는 글 검색은 코어의 1/3 × 2
  *  - 색인 rg 는 프로세스 우선순위를 "낮음" 으로 (Windows BELOW_NORMAL) — 다른 프로그램이 CPU 를 먼저 쓰게
  *  - 색인용 rg 는 한 번에 하나씩 돌린다 (inTurn)
- *  - 색인용 rg 는 창이 포커스일 때만 시작하고 (setBackgroundGate), 하나가 끝나면 걸린 시간의 절반(최대 3초) 쉰다
+ *  - 색인용 rg 는 창이 포커스일 때만 시작하고 (setBackgroundGate, 포커스를 알아보지 못해도 최대 2분 뒤에는 시작),
+ *    하나가 끝나면 걸린 시간의 절반(최대 3초) 쉰다
  *    — VS Code git 확장이 "창이 포커스이고 한가할 때 git status → 5초 쉼" 으로 돌리는 것과 같은 방식
+ *  - 사용자가 결과를 기다리는 동안(hurry)은 포커스 조건 · 쉬는 시간을 건너뛰고 스레드도 글 검색만큼 쓴다
  *  - 띄운 rg 는 모두 기억해 두었다가 기능을 끄거나 VS Code 가 끝날 때 종료한다 (killAll)
  *    — VS Code 파일 검색(fileSearch.ts)의 killCmds 와 같은 방식. Windows 에서는 부모가 끝나도 자식이 남는다
  */
@@ -133,11 +135,6 @@ export function setBackgroundGate(g: (() => Promise<void>) | undefined) {
 
 /** 사용자가 결과를 기다리는 중인 수 — 0 보다 크면 포커스 조건과 쉬는 시간을 건너뛰고, 스레드를 글 검색만큼 쓴다 */
 let urgent = 0;
-
-/** 사용자가 결과를 기다리는 중인가 */
-export function isUrgent(): boolean {
-  return urgent > 0;
-}
 
 /**
  * 사용자가 결과를 기다리기 시작할 때 부른다 (검색). 그동안 색인 rg 는 포커스 조건과 쉬는 시간 없이 바로바로 돈다.

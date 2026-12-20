@@ -136,6 +136,24 @@ export function probeVite(projectDir: string, opts: ProbeOptions = {}): ViteInfo
   return info;
 }
 
+/** 돌고 있는 비동기 프로브 (기능을 끄거나 확장 호스트가 끝날 때 남기지 않게) */
+const liveProbes = new Set<ReturnType<typeof spawn>>();
+
+/** 돌고 있는 프로브를 모두 끝낸다 */
+export function killViteProbes(): void {
+  for (const c of liveProbes) {
+    try {
+      c.kill();
+    } catch {
+      /* 이미 끝남 */
+    }
+  }
+  liveProbes.clear();
+}
+
+// 확장 호스트가 끝날 때 남은 프로브를 정리한다 (Windows 에서는 부모가 끝나도 자식이 남는다)
+process.once('exit', killViteProbes);
+
 /** 자식 프로세스를 기다리는 동안 확장 호스트를 막지 않는 실행. 결과는 stdout (실패 · 시간 초과면 undefined, 명령이 없으면 'ENOENT') */
 function runAsync(cmd: string, args: string[], cwd: string, timeoutMs: number): Promise<string | undefined | 'ENOENT'> {
   return new Promise((resolve) => {
@@ -156,6 +174,7 @@ function runAsync(cmd: string, args: string[], cwd: string, timeoutMs: number): 
       finish((e as NodeJS.ErrnoException)?.code === 'ENOENT' ? 'ENOENT' : undefined);
       return;
     }
+    liveProbes.add(child);
     timer = setTimeout(() => {
       child.kill();
       finish(undefined);
@@ -164,8 +183,14 @@ function runAsync(cmd: string, args: string[], cwd: string, timeoutMs: number): 
     child.stdout!.on('data', (c: string) => {
       if (out.length < 16 * 1024 * 1024) out += c;
     });
-    child.on('error', (e) => finish((e as NodeJS.ErrnoException).code === 'ENOENT' ? 'ENOENT' : undefined));
-    child.on('close', (code) => finish(code === 0 ? out : undefined));
+    child.on('error', (e) => {
+      liveProbes.delete(child);
+      finish((e as NodeJS.ErrnoException).code === 'ENOENT' ? 'ENOENT' : undefined);
+    });
+    child.on('close', (code) => {
+      liveProbes.delete(child);
+      finish(code === 0 ? out : undefined);
+    });
   });
 }
 

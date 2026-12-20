@@ -18,6 +18,11 @@ export function clearAtlasCaches() {
   loaded?.clearAtlasCaches();
 }
 
+/** 돌고 있는 Vite 설정 읽기(자식 node)를 끝낸다 (분석기를 읽은 적이 없으면 할 일이 없다) */
+export function killAtlasProbes() {
+  loaded?.killViteProbes();
+}
+
 /** 설정(devBoost.sourceAtlas.*)을 분석 옵션으로 */
 export function atlasOptions(workspaceRoot: string, fresh: boolean): PipelineOptions {
   const cfg = vscode.workspace.getConfiguration('devBoost.sourceAtlas');

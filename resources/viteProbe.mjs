@@ -46,4 +46,7 @@ if (rawProxy && typeof rawProxy === 'object') {
 }
 
 // 플러그인 로그와 섞이지 않게 마커를 붙여 마지막 줄에 쓴다
-process.stdout.write('\n__DEVBOOST_VITE__' + JSON.stringify({ base: typeof cfg.base === 'string' ? cfg.base : '/', aliases, proxies }) + '\n');
+process.stdout.write('\n__DEVBOOST_VITE__' + JSON.stringify({ base: typeof cfg.base === 'string' ? cfg.base : '/', aliases, proxies }) + '\n', () => {
+  // vite 플러그인이 타이머 · 감시자를 열어 두어도 기다리지 않고 바로 끝낸다 (자식 node 가 남지 않게)
+  process.exit(0);
+});
