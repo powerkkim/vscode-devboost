@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.40.1 - 2026-12-21
+- **로컬 LLM 연결을 DevBoost 에서 뺌** — LLM 기능은 별도 확장(devboost-assist)에서 진행. DevBoost 본체에는 LLM 코드 · 설정 · 명령이 없음 (LLM 을 쓰지 않는 사람에게 영향이 없게)
+  - 없앤 것: 설정 `devBoost.llm.*`, 명령 `DevBoost: 로컬 LLM 연결 확인 · 모델 고르기`. 0.40.0 에서 이 설정을 바꿨다면 설정 화면에 "알 수 없는 설정" 으로 남을 수 있음 (지워도 됨)
+  - 0.40.0 의 연결 코드는 태그 v0.40.0 의 `src/core/llm.ts` · `src/core/llmSetup.ts` 에 그대로 있음
+
 ## 0.40.0 - 2026-12-20
 - **로컬 LLM 연결 (기반)** — Ollama · LM Studio 를 같은 방식(OpenAI 호환 API `/v1`)으로. 다음 기능들(패턴 칸 채우기, SQL 초안 등)이 이 연결을 씀
   - 설정 `devBoost.llm.enabled`(기본 꺼짐 — 꺼 두면 아무 요청도 하지 않음) · `server`(auto · ollama · lmstudio · custom) · `url` · `model`
