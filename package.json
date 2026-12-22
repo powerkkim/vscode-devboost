@@ -3,7 +3,7 @@
   "displayName": "DevBoost",
   "description": "개발 편의 기능 모음 — 통합 검색(Search Everywhere), MyBatis SQL 실행, DB 스키마·테이블 정의서, JavaScript · 정규식 작업대, Git 동기화(받기 전에 원격과 비교) 등. 기능별로 켜고 끌 수 있음",
   "icon": "resources/icons/devboost.png",
-  "version": "0.41.0",
+  "version": "0.42.0",
   "publisher": "powerkkim",
   "license": "MIT",
   "repository": {
@@ -361,13 +361,13 @@
       },
       {
         "command": "devBoost.gitSync.check",
-        "title": "원격 확인 (fetch 만, 받기 전 비교)",
+        "title": "서버 확인 (fetch 만 — 내 파일은 그대로)",
         "category": "DevBoost · Git 동기화",
         "icon": "$(refresh)"
       },
       {
         "command": "devBoost.gitSync.update",
-        "title": "업데이트 — 확인한 원격 받기",
+        "title": "받기 (pull) — 확인한 커밋까지",
         "category": "DevBoost · Git 동기화",
         "icon": "$(cloud-download)"
       },
@@ -405,6 +405,30 @@
         "title": "파일 열기",
         "category": "DevBoost · Git 동기화",
         "icon": "$(go-to-file)"
+      },
+      {
+        "command": "devBoost.gitSync.chooseMode",
+        "title": "보기 고르기 (전체 · 들어올 것 · 나갈 것 · 충돌 예상)",
+        "category": "DevBoost · Git 동기화",
+        "icon": "$(filter)"
+      },
+      {
+        "command": "devBoost.gitSync.chooseModeActive",
+        "title": "보기 고르기 (거르는 중 — 전체 · 들어올 것 · 나갈 것 · 충돌 예상)",
+        "category": "DevBoost · Git 동기화",
+        "icon": "$(filter-filled)"
+      },
+      {
+        "command": "devBoost.gitSync.viewAsTree",
+        "title": "폴더 트리로 보기",
+        "category": "DevBoost · Git 동기화",
+        "icon": "$(list-tree)"
+      },
+      {
+        "command": "devBoost.gitSync.viewAsList",
+        "title": "목록으로 보기",
+        "category": "DevBoost · Git 동기화",
+        "icon": "$(list-flat)"
       }
     ],
     "viewsContainers": {
@@ -736,6 +760,22 @@
         {
           "command": "devBoost.gitSync.openFile",
           "when": "false"
+        },
+        {
+          "command": "devBoost.gitSync.chooseMode",
+          "when": "config.devBoost.gitSync.enabled"
+        },
+        {
+          "command": "devBoost.gitSync.chooseModeActive",
+          "when": "false"
+        },
+        {
+          "command": "devBoost.gitSync.viewAsTree",
+          "when": "config.devBoost.gitSync.enabled"
+        },
+        {
+          "command": "devBoost.gitSync.viewAsList",
+          "when": "config.devBoost.gitSync.enabled"
         }
       ],
       "editor/context": [
@@ -807,9 +847,29 @@
           "group": "navigation@2"
         },
         {
+          "command": "devBoost.gitSync.chooseMode",
+          "when": "view == devBoost.gitSync.view && devBoost.gitSync.mode == all",
+          "group": "navigation@3"
+        },
+        {
+          "command": "devBoost.gitSync.chooseModeActive",
+          "when": "view == devBoost.gitSync.view && devBoost.gitSync.mode != all",
+          "group": "navigation@3"
+        },
+        {
+          "command": "devBoost.gitSync.viewAsTree",
+          "when": "view == devBoost.gitSync.view && devBoost.gitSync.layout == list",
+          "group": "navigation@4"
+        },
+        {
+          "command": "devBoost.gitSync.viewAsList",
+          "when": "view == devBoost.gitSync.view && devBoost.gitSync.layout != list",
+          "group": "navigation@4"
+        },
+        {
           "command": "devBoost.gitSync.chooseTarget",
           "when": "view == devBoost.gitSync.view",
-          "group": "navigation@3"
+          "group": "navigation@6"
         }
       ],
       "view/item/context": [
