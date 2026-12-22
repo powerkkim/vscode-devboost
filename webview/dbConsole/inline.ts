@@ -45,6 +45,10 @@ export interface InlineActions {
   copy(text: string): void;
   copyInsert(data: ResultData): void;
   csv(data: ResultData): void;
+  /** 표에서 고른 범위만 CSV 로 (화면 데이터 그대로 — 다시 실행할지 묻지 않는다) */
+  csvPart(data: ResultData): void;
+  /** 한 열에서 고른 값들을 IN 목록 ('A','B',…) 으로 복사 */
+  copyIn(column: Col, values: Cell[]): void;
   /** 한 번에 가져오는 행 수·최대 행 수 (버튼 글에 쓴다) */
   limits(): { pageSize: number; maxRows: number };
   /** 결과 칸마다 어느 테이블에서 왔는지 (여러 테이블일 때만, 모르면 undefined — 칸 정보를 물어 두고 나중에 regroup) */
@@ -116,7 +120,7 @@ function renderHead(view: EditorView, d: InlineData): HTMLElement {
         head.appendChild(button(d.loading ? '가져오는 중…' : `다음 ${fmt(pageSize)}행`, '다음 행들을 가져옵니다', go(false), d.loading));
         head.appendChild(button('끝까지', `남은 행을 모두 가져옵니다 (최대 ${fmt(maxRows)}행)`, go(true), d.loading));
       }
-      head.appendChild(button('복사', '결과를 복사합니다 (탭 구분 — 엑셀에 붙여 넣기)', () => actions.copy(toTsv(gridData(d), orderOf(d), false))));
+      head.appendChild(button('복사', '결과 전체를 복사합니다 (탭 구분 — 엑셀에 붙여 넣기). 일부만: 칸을 끌어서 고르고 Ctrl+C 또는 오른쪽 클릭', () => actions.copy(toTsv(gridData(d), orderOf(d), false))));
       head.appendChild(
         button(d.collapsed ? '펼치기' : '접기', d.collapsed ? '표를 펼칩니다' : '표를 접습니다', () => {
           d.collapsed = !d.collapsed;
@@ -225,6 +229,10 @@ function gridFor(view: EditorView, d: InlineData): Grid {
       grid.refresh();
     },
     onCopy: (text) => actions.copy(text),
+    onCopyIn: (col, rows) => actions.copyIn(d.columns![col], rows.map((i) => d.rows![i][col])),
+    onCopyInsert: (rows) => actions.copyInsert({ sql: d.sql ?? '', columns: d.columns ?? [], rows: rows.map((i) => d.rows![i]), done: true }),
+    onCsv: (rows, cols) =>
+      actions.csvPart({ sql: d.sql ?? '', columns: cols.map((c) => d.columns![c]), rows: rows.map((i) => cols.map((c) => d.rows![i][c])), done: true }),
     },
     d.sql ? actions.groups(d.sql, d.columns ?? []) : undefined
   );

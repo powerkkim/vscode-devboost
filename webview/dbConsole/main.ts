@@ -137,6 +137,8 @@ const editor = new EditorView({
         copy: (text) => vscode.postMessage({ type: 'copy', text }),
         copyInsert: (data) => vscode.postMessage({ type: 'copyInsert', data }),
         csv: (data) => vscode.postMessage({ type: 'csv', data, params }),
+        csvPart: (data) => vscode.postMessage({ type: 'csv', data }),
+        copyIn: (column, values) => vscode.postMessage({ type: 'copyIn', column, values }),
         groups: (sqlText, columns) => {
           const r = columnSources(sqlText, columns.map((c) => c.name), (t) => tableColumns.get(t.toUpperCase()), rules);
           for (const t of r.need) askColumns(t);
