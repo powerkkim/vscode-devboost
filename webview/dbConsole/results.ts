@@ -71,6 +71,9 @@ function gridOf(t: Tab): Grid {
         grid.refresh();
       },
       onCopy: (text) => vscode.postMessage({ type: 'copy', text }),
+      onCopyIn: (col, rows) => vscode.postMessage({ type: 'copyIn', id: t.id, column: t.columns[col], values: rows.map((i) => t.rows[i][col]) }),
+      onCopyInsert: (rows) => vscode.postMessage({ type: 'copyInsert', id: t.id, order: rows }),
+      onCsv: (rows, cols) => vscode.postMessage({ type: 'csv', id: t.id, order: rows, cols }),
       showTypes: true,
     });
     grid.root.classList.add('panel-grid');

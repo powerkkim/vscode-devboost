@@ -2,6 +2,7 @@ import * as vscode from 'vscode';
 import type { Cell, Column, DbKind, RowCursor } from '../driver/types';
 import { toCsv } from '../schema/csv';
 import { guessTable, toInsertSql } from '../sql/insertSql';
+import { IN_LIST_LIMIT, toInList } from '../sql/inList';
 import { newNonce } from '../../../core/webview';
 
 export const RESULTS_VIEW_ID = 'devBoost.dbConsole.results';
@@ -39,7 +40,9 @@ export interface LogEntry {
 type FromWebview =
   | { type: 'ready' }
   | { type: 'more'; id: number; all?: boolean }
-  | { type: 'csv'; id: number; order?: number[] }
+  /** cols: 표에서 고른 범위만 내보낼 때의 칸 번호 */
+  | { type: 'csv'; id: number; order?: number[]; cols?: number[] }
+  | { type: 'copyIn'; id: number; column: ResultData['columns'][number]; values: (string | null)[] }
   | { type: 'copy'; text: string }
   | { type: 'pin'; id: number; pinned: boolean }
   | { type: 'close'; id: number }
@@ -279,6 +282,20 @@ export class ResultView implements vscode.WebviewViewProvider, vscode.Disposable
     vscode.window.setStatusBarMessage(`INSERT 문 ${d.rows.length.toLocaleString('ko-KR')}개를 복사했습니다`, 4000);
   }
 
+  /** 한 열에서 고른 값들을 IN 목록으로 복사: ('A', 'B', …). 중복·NULL 은 뺀다 */
+  async copyAsInList(column: ResultData['columns'][number], values: (string | null)[], kind?: DbKind) {
+    const r = toInList(values, column, kind);
+    if (!r.count) return void vscode.window.showWarningMessage('IN 목록으로 복사할 값이 없습니다 (고른 칸이 모두 NULL 입니다).');
+    await vscode.env.clipboard.writeText(r.text);
+    const n = r.count.toLocaleString('ko-KR');
+    const left = [r.duplicates && `중복 ${r.duplicates.toLocaleString('ko-KR')}개`, r.nulls && `NULL ${r.nulls.toLocaleString('ko-KR')}개`].filter(Boolean).join(' · ');
+    vscode.window.setStatusBarMessage(`IN 목록 ${n}개를 복사했습니다${left ? ` (${left} 제외)` : ''}`, 4000);
+    // Oracle 은 IN 목록 하나에 1,000개까지 (ORA-01795)
+    if ((kind ?? 'oracle') === 'oracle' && r.count > IN_LIST_LIMIT) {
+      void vscode.window.showWarningMessage(`IN 목록 ${n}개를 복사했습니다. Oracle 은 IN 목록 하나에 1,000개까지라 그대로 쓰면 ORA-01795 가 납니다 — 나눠 쓰거나 서브쿼리로 바꾸세요.`);
+    }
+  }
+
   /**
    * 쿼리 아래 결과를 패널에서 크게 본다. 패널에 그 결과가 아직 있으면 그 탭을, 없으면(다음 실행으로 지워짐)
    * 화면이 넘긴 데이터로 탭을 새로 만든다 (이어 받기는 안 되는 탭)
@@ -328,9 +345,15 @@ export class ResultView implements vscode.WebviewViewProvider, vscode.Disposable
         break;
       case 'csv': {
         const d = this.dataOf(m.id, m.order);
-        if (d) await this.exportCsv(d);
+        if (!d) break;
+        // 고른 범위: 그 칸들만, 고른 만큼이 전부다 ("가져온 행까지만" 안내를 붙이지 않는다)
+        const cols = m.cols;
+        await this.exportCsv(cols ? { ...d, columns: cols.map((c) => d.columns[c]), rows: d.rows.map((r) => cols.map((c) => r[c])), done: true } : d);
         break;
       }
+      case 'copyIn':
+        await this.copyAsInList(m.column, m.values, this.tabs.find((t) => t.id === m.id)?.kind);
+        break;
     }
   }
 

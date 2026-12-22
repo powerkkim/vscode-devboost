@@ -43,6 +43,7 @@ type FromWebview =
   | { type: 'copy'; text: string }
   | { type: 'copyInsert'; data: ResultData }
   | { type: 'csv'; data: ResultData; params?: Params }
+  | { type: 'copyIn'; column: ResultData['columns'][number]; values: (string | null)[] }
   | { type: 'serverOutput'; on: boolean }
   | { type: 'needColumns'; name: string }
   | { type: 'history' }
@@ -724,6 +725,9 @@ export class DbConsole implements vscode.Disposable {
         return;
       case 'copyInsert':
         await this.deps.results.copyAsInsert({ ...m.data, kind: this.kindOfTab(tab) });
+        return;
+      case 'copyIn':
+        await this.deps.results.copyAsInList(m.column, m.values, this.kindOfTab(tab));
         return;
       case 'limits': {
         // 도구 줄의 행 수 칸 → 설정 (모든 콘솔·패널에 같이 적용)
