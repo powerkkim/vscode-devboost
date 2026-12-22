@@ -26,10 +26,12 @@ import {
   staleReason,
   update,
 } from './sync';
+import { Counts, Dir, Entry, Folder, Layout, MODES, Mode, byMode, count, countText, entries, folderTree } from './tree';
 
 /**
  * Git 동기화: 받기(pull) 전에 원격과 비교한다.
  *  - ↻ 확인: fetch 만 하고 들어올 변경 · 나갈 변경 · 충돌 예상을 소스 제어 사이드바의 "DevBoost 동기화" 에 보여 준다 (작업 폴더는 그대로)
+ *    Eclipse Team Synchronize 처럼 파일마다 방향 화살표(← → ⇄)를 붙여 폴더 트리로, 보기(전체 · 들어올 것 · 나갈 것 · 충돌 예상)로 거른다
  *  - 파일을 누르면 내 파일 ↔ 비교 대상을 diff 편집기로
  *  - ⬇ 업데이트: 확인한 내용으로 받는다. 같은 브랜치는 rebase, 다른 브랜치는 merge (설정으로 바꿈). 커밋 안 한 수정은 잠시 치웠다 다시 올림
  * 켜 두기만 해서는 git 을 하나도 돌리지 않는다 — 단추 · 단축키 · 우클릭을 했을 때만.
@@ -78,19 +80,20 @@ interface GitApi {
 
 // ───────────────────────── 트리 ─────────────────────────
 
-type Group = 'in' | 'out' | 'conflict';
+type Side = 'in' | 'out';
 
 type Node =
   | { kind: 'repo'; repo: Repo }
-  | { kind: 'message'; repo: Repo; text: string; tip?: string; command?: vscode.Command; icon: string }
+  | { kind: 'message'; repo: Repo; text: string; description?: string; tip?: string; command?: vscode.Command; icon: string }
   | { kind: 'state'; repo: Repo; state: RepoState }
-  | { kind: 'group'; repo: Repo; group: Group; snap: Snapshot }
-  | { kind: 'commits'; repo: Repo; group: Group; commits: Commit[] }
+  | { kind: 'commits'; repo: Repo; side: Side; commits: Commit[]; snap: Snapshot }
   | { kind: 'commit'; repo: Repo; commit: Commit }
-  | { kind: 'file'; repo: Repo; group: Group; file: SyncFile; snap: Snapshot }
+  | { kind: 'folder'; repo: Repo; folder: Folder; snap: Snapshot }
+  | { kind: 'file'; repo: Repo; dir: Dir; file: SyncFile; snap: Snapshot }
   | { kind: 'commitFile'; repo: Repo; commit: Commit; file: FileChange };
 
-const GROUP_TITLE: Record<Group, string> = { in: '← 들어올 변경', out: '→ 나갈 변경', conflict: '⚠ 충돌 예상' };
+const MODE_NAME: Record<Mode, string> = { all: '전체', in: '들어올 것', out: '나갈 것', conflict: '충돌 예상' };
+const MODE_ICON: Record<Mode, string> = { all: 'list-unordered', in: 'arrow-left', out: 'arrow-right', conflict: 'arrow-both' };
 
 function conflictText(f: SyncFile, exact: boolean): string {
   const k: Record<ConflictKind, string> = {
@@ -103,10 +106,17 @@ function conflictText(f: SyncFile, exact: boolean): string {
 }
 
 /** 목록에 보일 상태 글자 */
-function letter(group: Group, f: SyncFile): string {
-  if (group === 'conflict') return f.conflict === 'auto' ? 'M' : '!';
-  const s = group === 'in' ? f.inStatus : f.outStatus ?? f.dirtyStatus;
+function letter(dir: Dir, f: SyncFile): string {
+  if (dir === 'both') return f.conflict === 'auto' ? 'M' : '!';
+  const s = dir === 'in' ? f.inStatus : f.outStatus ?? f.dirtyStatus;
   return s === '?' ? 'U' : s ?? 'M';
+}
+
+/** 방향 화살표: ← 들어올 (파랑) · → 나갈 (초록) · ⇄ 양쪽 (충돌이면 빨강, 자동 병합 예상이면 노랑) */
+function arrow(dir: Dir, f: SyncFile): vscode.ThemeIcon {
+  if (dir === 'in') return new vscode.ThemeIcon('arrow-left', new vscode.ThemeColor('charts.blue'));
+  if (dir === 'out') return new vscode.ThemeIcon('arrow-right', new vscode.ThemeColor('charts.green'));
+  return new vscode.ThemeIcon('arrow-both', new vscode.ThemeColor(f.conflict === 'auto' ? 'charts.yellow' : 'charts.red'));
 }
 
 const STATUS_WORD: Record<string, string> = { M: '수정', A: '추가', D: '삭제', R: '이름 바꿈', C: '복사', T: '종류 바뀜', '?': '새 파일(추적 안 함)' };
@@ -116,6 +126,10 @@ class SyncTree implements vscode.TreeDataProvider<Node>, vscode.FileDecorationPr
   readonly onDidChangeTreeData = this.changed.event;
   private readonly decoChanged = new vscode.EventEmitter<vscode.Uri[] | undefined>();
   readonly onDidChangeFileDecorations = this.decoChanged.event;
+  /** 보기: 전체 · 들어올 것 · 나갈 것 · 충돌 예상 */
+  mode: Mode = 'all';
+  /** 폴더 트리 · 목록 */
+  layout: Layout = 'tree';
 
   constructor(private readonly repos: () => Repo[]) {}
 
@@ -133,13 +147,8 @@ class SyncTree implements vscode.TreeDataProvider<Node>, vscode.FileDecorationPr
     switch (n.kind) {
       case 'repo':
         return this.repoChildren(n.repo);
-      case 'group': {
-        const s = n.snap;
-        const files = n.group === 'in' ? s.incoming.files : n.group === 'out' ? s.outgoing.files : s.conflicts;
-        const commits = n.group === 'in' ? s.incoming.commits : n.group === 'out' ? s.outgoing.commits : [];
-        const out: Node[] = commits.length ? [{ kind: 'commits', repo: n.repo, group: n.group, commits }] : [];
-        return out.concat(files.map((file) => ({ kind: 'file', repo: n.repo, group: n.group, file, snap: s })));
-      }
+      case 'folder':
+        return this.level(n.repo, n.snap, n.folder);
       case 'commits':
         return n.commits.map((commit) => ({ kind: 'commit', repo: n.repo, commit }));
       case 'commit':
@@ -149,6 +158,13 @@ class SyncTree implements vscode.TreeDataProvider<Node>, vscode.FileDecorationPr
       default:
         return [];
     }
+  }
+
+  private level(repo: Repo, snap: Snapshot, at: { folders: Folder[]; files: Entry[] }): Node[] {
+    return [
+      ...at.folders.map((folder): Node => ({ kind: 'folder', repo, folder, snap })),
+      ...at.files.map((e): Node => ({ kind: 'file', repo, dir: e.dir, file: e.file, snap })),
+    ];
   }
 
   private repoChildren(repo: Repo): Node[] {
@@ -161,8 +177,35 @@ class SyncTree implements vscode.TreeDataProvider<Node>, vscode.FileDecorationPr
     if (repo.fetchError) out.push({ kind: 'message', repo, text: `원격을 받지 못해 전에 받아 둔 것과 비교했습니다`, tip: repo.fetchError, icon: 'cloud-offline' });
     if (repo.folder) out.push({ kind: 'message', repo, text: `폴더 ${repo.folder} 만 보는 중`, icon: 'filter', command: { command: 'devBoost.gitSync.clearFilter', title: '거르기 풀기', arguments: [repo.root] } });
     if (s.state) out.push({ kind: 'state', repo, state: s.state });
-    out.push({ kind: 'group', repo, group: 'in', snap: s }, { kind: 'group', repo, group: 'out', snap: s }, { kind: 'group', repo, group: 'conflict', snap: s });
-    return out;
+
+    const all = entries(s);
+    const c = count(all);
+    const commits = s.incoming.commits.length + s.outgoing.commits.length;
+    if (!all.length && !commits) {
+      out.push({ kind: 'message', repo, text: `${s.target} 과(와) 같습니다`, description: '들어올 것도 나갈 것도 없음', icon: 'check' });
+      return out;
+    }
+    out.push({
+      kind: 'message',
+      repo,
+      text: `들어올 ${c.in} · 나갈 ${c.out} · 충돌 예상 ${c.both}`,
+      description: this.mode === 'all' ? '' : `${MODE_NAME[this.mode]}만 보는 중`,
+      tip:
+        '파일 수 (누르면 보기 고르기: 전체 · 들어올 것 · 나갈 것 · 충돌 예상)\n← 들어올 변경: 원격에만 있음\n→ 나갈 변경: 내 커밋(push 전)과 커밋 안 한 수정\n⇄ 충돌 예상: 양쪽에서 고친 파일' +
+        (!s.exact && c.both ? '\n(git 2.38 이상이면 실제로 충돌나는지까지 가림)' : ''),
+      icon: this.mode === 'all' ? 'filter' : 'filter-filled',
+      command: { command: 'devBoost.gitSync.chooseMode', title: '보기 고르기' },
+    });
+    if (this.mode !== 'out' && this.mode !== 'conflict' && s.incoming.commits.length) out.push({ kind: 'commits', repo, side: 'in', commits: s.incoming.commits, snap: s });
+    if (this.mode !== 'in' && this.mode !== 'conflict' && s.outgoing.commits.length) out.push({ kind: 'commits', repo, side: 'out', commits: s.outgoing.commits, snap: s });
+
+    const shown = byMode(all, this.mode);
+    if (!shown.length) {
+      if (all.length) out.push({ kind: 'message', repo, text: `${MODE_NAME[this.mode]}에 해당하는 파일이 없습니다`, description: '누르면 전체 보기', icon: 'info', command: { command: 'devBoost.gitSync.chooseMode', title: '전체 보기', arguments: ['all'] } });
+      return out;
+    }
+    if (this.layout === 'list') return out.concat(shown.map((e): Node => ({ kind: 'file', repo, dir: e.dir, file: e.file, snap: s })));
+    return out.concat(this.level(repo, s, folderTree(shown)));
   }
 
   getTreeItem(n: Node): vscode.TreeItem {
@@ -179,6 +222,7 @@ class SyncTree implements vscode.TreeDataProvider<Node>, vscode.FileDecorationPr
       case 'message': {
         const it = new vscode.TreeItem(n.text, C.None);
         it.iconPath = new vscode.ThemeIcon(n.icon);
+        it.description = n.description;
         it.tooltip = n.tip ?? n.text;
         it.command = n.command;
         return it;
@@ -191,25 +235,14 @@ class SyncTree implements vscode.TreeDataProvider<Node>, vscode.FileDecorationPr
         it.command = { command: 'workbench.view.scm', title: '소스 제어' };
         return it;
       }
-      case 'group': {
-        const s = n.snap;
-        const files = n.group === 'in' ? s.incoming.files : n.group === 'out' ? s.outgoing.files : s.conflicts;
-        const it = new vscode.TreeItem(GROUP_TITLE[n.group], files.length ? C.Expanded : C.None);
-        it.id = `group|${n.repo.root}|${n.group}`;
-        if (n.group === 'in') it.description = `커밋 ${s.incoming.commits.length} · 파일 ${files.length}`;
-        else if (n.group === 'out') {
-          const dirty = files.filter((f) => f.dirtyStatus).length;
-          it.description = `커밋 ${s.outgoing.commits.length} · 파일 ${files.length}${dirty ? ` · 커밋 안 함 ${dirty}` : ''}`;
-          if (s.outgoing.pushed) it.tooltip = `내 커밋 중 ${s.outgoing.pushed}개는 이미 다른 원격 브랜치에 올라가 있습니다 — rebase 하면 다시 쓰여 강제 push 가 필요해집니다`;
-        } else it.description = files.length ? String(files.length) : '없음';
-        if (n.group === 'conflict' && !s.exact && files.length) it.tooltip = '양쪽에서 같은 파일을 고친 목록 (git 2.38 이상이면 실제로 충돌나는지까지 가림)';
-        it.contextValue = `group-${n.group}`;
-        return it;
-      }
       case 'commits': {
-        const it = new vscode.TreeItem(`커밋 ${n.commits.length}개`, C.Collapsed);
-        it.id = `commits|${n.repo.root}|${n.group}`;
+        const it = new vscode.TreeItem(`${n.side === 'in' ? '← 들어올' : '→ 나갈'} 커밋 ${n.commits.length}개`, C.Collapsed);
+        it.id = `commits|${n.repo.root}|${n.side}`;
         it.iconPath = new vscode.ThemeIcon('git-commit');
+        if (n.side === 'out' && n.snap.outgoing.pushed) {
+          it.description = `이미 올린 커밋 ${n.snap.outgoing.pushed}`;
+          it.tooltip = `내 커밋 중 ${n.snap.outgoing.pushed}개는 이미 다른 원격 브랜치에 올라가 있습니다 — rebase 하면 다시 쓰여 강제 push 가 필요해집니다`;
+        }
         return it;
       }
       case 'commit': {
@@ -220,20 +253,30 @@ class SyncTree implements vscode.TreeDataProvider<Node>, vscode.FileDecorationPr
         it.iconPath = new vscode.ThemeIcon('git-commit');
         return it;
       }
+      case 'folder': {
+        const it = new vscode.TreeItem(n.folder.label, C.Expanded);
+        it.id = `folder|${n.repo.root}|${this.mode}|${n.folder.path}`;
+        it.description = countText(n.folder.counts);
+        it.iconPath = vscode.ThemeIcon.Folder;
+        it.tooltip = `${n.folder.path}\n${countTip(n.folder.counts)}`;
+        it.contextValue = 'folder';
+        return it;
+      }
       case 'file': {
         const f = n.file;
-        const it = new vscode.TreeItem(itemUri(n.repo.root, f.path, n.group, letter(n.group, f)), C.None);
-        it.id = `file|${n.repo.root}|${n.group}|${f.path}`;
+        const it = new vscode.TreeItem(itemUri(n.repo.root, f.path, n.dir, letter(n.dir, f)), C.None);
+        it.id = `file|${n.repo.root}|${n.dir}|${f.path}`;
         it.label = path.posix.basename(f.path);
+        it.iconPath = arrow(n.dir, f);
         const dir = path.posix.dirname(f.path);
-        const extra = n.group === 'conflict' ? conflictText(f, n.snap.exact) : n.group === 'out' && f.dirtyStatus ? (f.outStatus ? '커밋 안 한 수정도 있음' : '커밋 안 함') : '';
-        it.description = [dir === '.' ? '' : dir, extra].filter(Boolean).join(' · ');
+        const extra = n.dir === 'both' ? conflictText(f, n.snap.exact) : n.dir === 'out' && f.dirtyStatus ? (f.outStatus ? '커밋 안 한 수정도 있음' : '커밋 안 함') : '';
+        it.description = [this.layout === 'list' && dir !== '.' ? dir : '', extra].filter(Boolean).join(' · ');
         const words = [
-          f.inStatus && `들어올 변경: ${STATUS_WORD[f.inStatus] ?? f.inStatus}`,
-          f.outStatus && `내 커밋: ${STATUS_WORD[f.outStatus] ?? f.outStatus}`,
-          f.dirtyStatus && `커밋 안 함: ${STATUS_WORD[f.dirtyStatus] ?? f.dirtyStatus}`,
+          f.inStatus && `← 들어올 변경: ${STATUS_WORD[f.inStatus] ?? f.inStatus}`,
+          f.outStatus && `→ 내 커밋 (push 전): ${STATUS_WORD[f.outStatus] ?? f.outStatus}`,
+          f.dirtyStatus && `→ 커밋 안 함: ${STATUS_WORD[f.dirtyStatus] ?? f.dirtyStatus}`,
         ].filter(Boolean);
-        it.tooltip = `${f.oldPath ? `${f.oldPath} → ` : ''}${f.path}\n${words.join('\n')}${n.group === 'conflict' ? `\n${conflictText(f, n.snap.exact)}` : ''}\n\n누르면 내 파일 ↔ ${n.snap.target}`;
+        it.tooltip = `${f.oldPath ? `${f.oldPath} → ` : ''}${f.path}\n${words.join('\n')}${n.dir === 'both' ? `\n⇄ ${conflictText(f, n.snap.exact)}` : ''}\n\n누르면 내 파일 ↔ ${n.snap.target}`;
         it.contextValue = 'file';
         it.command = { command: 'devBoost.gitSync.openDiff', title: '비교', arguments: [n.repo.root, f.path, f.oldPath, n.snap.target] };
         return it;
@@ -264,8 +307,12 @@ class SyncTree implements vscode.TreeDataProvider<Node>, vscode.FileDecorationPr
   }
 }
 
+function countTip(c: Counts): string {
+  return `들어올 ${c.in} · 나갈 ${c.out} · 충돌 예상 ${c.both}`;
+}
+
 /** 목록 항목 주소: 파일 이름으로 아이콘이 붙고, 상태 글자는 FileDecorationProvider 가 붙인다 */
-function itemUri(root: string, file: string, group: Group, status: string): vscode.Uri {
+function itemUri(root: string, file: string, group: Dir, status: string): vscode.Uri {
   return vscode.Uri.from({ scheme: ITEM, path: '/' + file, query: new URLSearchParams({ r: root, g: group, s: status }).toString() });
 }
 
@@ -298,6 +345,11 @@ export const gitSync: Feature = {
     status.name = 'DevBoost Git 동기화';
     status.command = `${VIEW}.focus`;
     const targetKey = (root: string) => `devBoost.gitSync.target:${slash(root).toLowerCase()}`;
+    const MODE_KEY = 'devBoost.gitSync.mode';
+    const LAYOUT_KEY = 'devBoost.gitSync.layout';
+    const savedMode = context.workspaceState.get<Mode>(MODE_KEY, 'all');
+    tree.mode = MODES.includes(savedMode) ? savedMode : 'all';
+    tree.layout = context.workspaceState.get<Layout>(LAYOUT_KEY, 'tree') === 'list' ? 'list' : 'tree';
 
     /** 화면 맞추기: 뷰 · 제목 설명 · 상태바 */
     const render = () => {
@@ -306,6 +358,8 @@ export const gitSync: Feature = {
       const one = list.length === 1 ? list[0] : undefined;
       view.description = one ? describe(one) : '';
       void vscode.commands.executeCommand('setContext', 'devBoost.gitSync.filtered', [...repos.values()].some((r) => r.folder));
+      void vscode.commands.executeCommand('setContext', 'devBoost.gitSync.mode', tree.mode);
+      void vscode.commands.executeCommand('setContext', 'devBoost.gitSync.layout', tree.layout);
       if (!list.length || !cfg().get<boolean>('statusBar', true)) {
         status.hide();
         return;
@@ -527,6 +581,49 @@ export const gitSync: Feature = {
       await check(repo);
     };
 
+    /** 보기 고르기: 전체 · 들어올 것 · 나갈 것 · 충돌 예상 (git 은 돌리지 않고 확인한 목록만 거른다) */
+    const chooseMode = async (arg?: unknown) => {
+      let mode = typeof arg === 'string' && MODES.includes(arg as Mode) ? (arg as Mode) : undefined;
+      if (!mode) {
+        const c: Counts = { in: 0, out: 0, both: 0 };
+        for (const r of repos.values()) {
+          if (!r.snapshot) continue;
+          const n = count(entries(filterSnapshot(r.snapshot, r.folder)));
+          c.in += n.in;
+          c.out += n.out;
+          c.both += n.both;
+        }
+        const num: Record<Mode, string> = {
+          all: `파일 ${c.in + c.out + c.both}`,
+          in: `파일 ${c.in + c.both} (충돌 예상 ${c.both} 포함)`,
+          out: `파일 ${c.out + c.both} (충돌 예상 ${c.both} 포함)`,
+          conflict: `파일 ${c.both}`,
+        };
+        const detail: Record<Mode, string> = {
+          all: '들어올 변경 · 나갈 변경 · 충돌 예상을 모두',
+          in: '원격에만 있는 변경 — 받으면 내 파일이 바뀌는 것',
+          out: '내 커밋(push 전)과 커밋 안 한 수정',
+          conflict: '양쪽에서 고친 파일만',
+        };
+        const pick = await vscode.window.showQuickPick(
+          MODES.map((m) => ({ label: `$(${MODE_ICON[m]}) ${MODE_NAME[m]}`, description: `${num[m]}${m === tree.mode ? ' · 지금 보기' : ''}`, detail: detail[m], mode: m })),
+          { title: 'DevBoost 동기화: 보기 고르기' }
+        );
+        mode = pick?.mode;
+      }
+      if (!mode || mode === tree.mode) return;
+      tree.mode = mode;
+      await context.workspaceState.update(MODE_KEY, mode);
+      render();
+    };
+
+    const setLayout = async (layout: Layout) => {
+      if (tree.layout === layout) return;
+      tree.layout = layout;
+      await context.workspaceState.update(LAYOUT_KEY, layout);
+      render();
+    };
+
     /** ⬇ 업데이트 — 확인한 비교 대상 커밋으로 받는다 (두 번 눌러도 한 번만) */
     let updating = false;
     const doUpdate = async (arg?: unknown) => {
@@ -690,6 +787,10 @@ export const gitSync: Feature = {
         render();
       }),
       vscode.commands.registerCommand('devBoost.gitSync.abort', abortState),
+      vscode.commands.registerCommand('devBoost.gitSync.chooseMode', chooseMode),
+      vscode.commands.registerCommand('devBoost.gitSync.chooseModeActive', chooseMode),
+      vscode.commands.registerCommand('devBoost.gitSync.viewAsTree', () => setLayout('tree')),
+      vscode.commands.registerCommand('devBoost.gitSync.viewAsList', () => setLayout('list')),
       vscode.commands.registerCommand('devBoost.gitSync.openFile', (n?: Node) => {
         if (n?.kind === 'file') void vscode.commands.executeCommand('vscode.open', vscode.Uri.file(path.join(n.repo.root, n.file.path)));
       }),

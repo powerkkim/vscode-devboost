@@ -115,29 +115,50 @@ test('확인 → 목록(들어올 · 나갈 · 충돌 예상) → 파일 비교 
   await cmd('devBoost.gitSync.check');
   assert.deepStrictEqual(state.errors, []);
   assert.deepStrictEqual(await dump(), [
-    '← 들어올 변경 [커밋 1 · 파일 2]',
-    '  커밋 1개',
-    '  M b.txt [src]',
-    '  A new.txt [src]',
-    '→ 나갈 변경 [커밋 1 · 파일 1]',
-    '  커밋 1개',
-    '  M c.txt [src]',
-    '⚠ 충돌 예상 [1]',
-    '  ! a.txt [커밋 안 한 수정과 겹침]',
+    '들어올 2 · 나갈 1 · 충돌 예상 1',
+    '← 들어올 커밋 1개',
+    '→ 나갈 커밋 1개',
+    'src [↓2 ↑1]',
+    '  M b.txt',
+    '  M c.txt',
+    '  A new.txt',
+    '! a.txt [커밋 안 한 수정과 겹침]',
   ]);
   assert.strictEqual(ui.status.text, '$(git-compare) ↓1 ↑1 ⚠1');
   assert.ok(ui.executed.some((a) => a[0] === 'devBoost.gitSync.view.focus'), '목록을 연다');
   assert.strictEqual(sh(me, 'show', 'HEAD:a.txt'), 'a\n', '확인만으로는 받지 않음');
 
+  // 방향 화살표: ← 들어올 · → 나갈 · ⇄ 양쪽
+  const top = await ui.provider.getChildren();
+  const srcFolder = top.find((n) => n.kind === 'folder');
+  const inSrc = await ui.provider.getChildren(srcFolder);
+  const icons = [...inSrc, top.at(-1)].map((n) => ui.provider.getTreeItem(n).iconPath.id);
+  assert.deepStrictEqual(icons, ['arrow-left', 'arrow-right', 'arrow-left', 'arrow-both']);
+
+  // 보기: 들어올 것 (양쪽에서 고친 파일 포함) · 나갈 것 · 충돌 예상 — git 을 다시 돌리지 않음
+  await cmd('devBoost.gitSync.chooseMode', 'in');
+  assert.deepStrictEqual(await dump(), ['들어올 2 · 나갈 1 · 충돌 예상 1 [들어올 것만 보는 중]', '← 들어올 커밋 1개', 'src [↓2]', '  M b.txt', '  A new.txt', '! a.txt [커밋 안 한 수정과 겹침]']);
+  await cmd('devBoost.gitSync.chooseMode', 'out');
+  assert.deepStrictEqual(await dump(), ['들어올 2 · 나갈 1 · 충돌 예상 1 [나갈 것만 보는 중]', '→ 나갈 커밋 1개', 'src [↑1]', '  M c.txt', '! a.txt [커밋 안 한 수정과 겹침]']);
+  await cmd('devBoost.gitSync.chooseMode', 'conflict');
+  assert.deepStrictEqual(await dump(), ['들어올 2 · 나갈 1 · 충돌 예상 1 [충돌 예상만 보는 중]', '! a.txt [커밋 안 한 수정과 겹침]']);
+  await cmd('devBoost.gitSync.chooseMode', 'all');
+
+  // 목록으로 보기: 폴더는 꼬리표로
+  await cmd('devBoost.gitSync.viewAsList');
+  assert.deepStrictEqual((await dump()).slice(3), ['! a.txt [커밋 안 한 수정과 겹침]', 'M b.txt [src]', 'M c.txt [src]', 'A new.txt [src]']);
+  await cmd('devBoost.gitSync.viewAsTree');
+  assert.ok(ui.executed.some((a) => a[0] === 'setContext' && a[1] === 'devBoost.gitSync.layout' && a[2] === 'list'), '제목줄 단추가 바뀌게 context 를 맞춤');
+
   // 커밋 펼치기 → 커밋 파일
-  const [inGroup] = await ui.provider.getChildren();
-  const [commits] = await ui.provider.getChildren(inGroup);
+  const commits = top.find((n) => n.kind === 'commits' && n.side === 'in');
+  assert.strictEqual(ui.provider.getTreeItem(commits).label, '← 들어올 커밋 1개');
   const [commit] = await ui.provider.getChildren(commits);
   assert.strictEqual(ui.provider.getTreeItem(commit).label, '동료 작업');
   assert.strictEqual((await ui.provider.getChildren(commit)).length, 3);
 
   // 목록에서 파일 누르기 → 내 파일 ↔ origin/main
-  const fileNode = (await ui.provider.getChildren(inGroup))[1];
+  const fileNode = inSrc[0];
   const item = ui.provider.getTreeItem(fileNode);
   await cmd(item.command.command, ...item.command.arguments);
   let diff = ui.executed.find((a) => a[0] === 'vscode.diff');
@@ -166,6 +187,7 @@ test('확인 → 목록(들어올 · 나갈 · 충돌 예상) → 파일 비교 
   await cmd('devBoost.gitSync.checkFolder', U.file(path.join(me, 'src')));
   const filtered = await dump();
   assert.strictEqual(filtered[0], '폴더 src 만 보는 중');
+  assert.strictEqual(filtered[1], '들어올 2 · 나갈 1 · 충돌 예상 0');
   assert.ok(!filtered.some((l) => l.includes('a.txt')));
   await cmd('devBoost.gitSync.clearFilter');
   assert.ok((await dump()).some((l) => l.includes('a.txt')));
@@ -181,6 +203,7 @@ test('업데이트할 것이 없으면 묻지 않음, 원격 브랜치가 없으
   const { me } = repos(t);
   const { ui, cmd, dump, state } = start(t, me);
   await cmd('devBoost.gitSync.check');
+  assert.deepStrictEqual(await dump(), ['origin/main 과(와) 같습니다 [들어올 것도 나갈 것도 없음]']);
   await cmd('devBoost.gitSync.update');
   assert.match(ui.infos.at(-1), /받을 커밋이 없습니다/);
   assert.ok(!state.warnings.length);
